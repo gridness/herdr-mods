@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "title": "Terminal background",
+  "overlay": { "kind": "dialog", "width": 410, "height": 156 },
+  "palette": [
+    {
+      "title": "Terminal background",
+      "command": "mod.open",
+      "args": { "name": "terminal-background" },
+      "words": "wallpaper image appearance"
+    }
+  ]
+}

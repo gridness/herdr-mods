@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "title": "Random sounds",
+  "overlay": { "kind": "dialog", "width": 400, "height": 154 },
+  "palette": [
+    {
+      "title": "Random sounds",
+      "command": "mod.open",
+      "args": { "name": "random-sounds" },
+      "words": "agent alerts audio notifications"
+    }
+  ]
+}
