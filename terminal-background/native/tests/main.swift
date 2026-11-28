@@ -40,6 +40,27 @@ let merged = try object(bareSession.restored(JSONSerialization.data(withJSONObje
 precondition(merged["colors"] == nil && (merged["content"] as? Object)?["pane"] == nil)
 precondition(merged["title"] as? String == "New title")
 
+var layoutWithFloat = try object(bare)
+layoutWithFloat["floating"] = [["id": "sounds", "content": ["mod": "random-sounds"]]]
+let beforeVideo = try JSONSerialization.data(withJSONObject: layoutWithFloat)
+let files = ["/10 first.mov", "/2 second.mp4"]
+let playlistLayout = try VideoSource.updating(.files(files), in: beforeVideo)
+let playlistSession = try Session.make(name: "custom", movie: files[0], count: files.count,
+                                       original: playlistLayout, base: "#102030")
+let afterQuit = try playlistSession.restored(playlistSession.glass)
+guard case .files(files)? = try VideoSource.saved(in: afterQuit) else {
+    fatalError("Quitting should preserve the selected files in their original order.")
+}
+let folderPath = "/my video library"
+let folderLayout = try VideoSource.updating(.folder(folderPath), in: afterQuit)
+guard case .folder(folderPath)? = try VideoSource.saved(in: folderLayout) else {
+    fatalError("Folder mode should remember the folder so the next session can rescan it.")
+}
+let afterStop = try VideoSource.updating(nil, in: folderLayout)
+let cleared = try VideoSource.saved(in: afterStop)
+let clearedLayout = try object(afterStop)
+precondition(cleared == nil && (clearedLayout as NSDictionary).isEqual(to: layoutWithFloat))
+
 // A wide opaque sidebar, two terminal surfaces, and a clear gutter.
 let w = 100, h = 60
 var rgba = [UInt8](repeating: 0, count: w*h*4)
@@ -81,4 +102,4 @@ for down in [false, false, true, false] {
 precondition(placement.update(observed: full, savedPlacement: placed, mouseDown: false) == full)
 let resized = CGRect(x: 100, y: 40, width: 1000, height: 680)
 precondition(placement.update(observed: resized, savedPlacement: Data([2]), mouseDown: false) == resized)
-print("Layout restoration, masking, library ordering, and Mission Control placement passed.")
+print("Layout restoration, saved video sources, masking, library ordering, and Mission Control placement passed.")

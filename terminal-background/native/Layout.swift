@@ -81,16 +81,59 @@ private func restoreBackgrounds(_ node: inout Object, before: [String: Any], app
     }
 }
 
+enum VideoSource {
+    case files([String])
+    case folder(String)
+
+    private static let listenerID = "terminal-background-video"
+
+    private static func isListener(_ item: Object) -> Bool {
+        guard item["id"] as? String == listenerID, let content = item["content"] as? Object else { return false }
+        return content["mod"] as? String == "terminal-background" && (content["props"] as? Object)?["resume"] as? Bool == true
+    }
+
+    static func saved(in data: Data) throws -> VideoSource? {
+        let floats = try object(data)["floating"] as? [Object] ?? []
+        guard let item = floats.first(where: isListener),
+              let props = (item["content"] as? Object)?["props"] as? Object else { return nil }
+        // ASVS 2.2.1: accept one source, then validate the local videos again before playback.
+        if let folder = props["folder"] as? String, props["files"] == nil { return .folder(folder) }
+        if let files = props["files"] as? [String], props["folder"] == nil, !files.isEmpty { return .files(files) }
+        throw Problem("The layout's saved video selection is invalid.")
+    }
+
+    static func updating(_ source: VideoSource?, in data: Data) throws -> Data {
+        var root = try object(data)
+        let floats = root["floating"] as? [Object] ?? []
+        var updated = floats.filter { !isListener($0) }
+        if let source {
+            guard !updated.contains(where: { $0["id"] as? String == listenerID }) else {
+                throw Problem("The layout already has a block named \(listenerID).")
+            }
+            var props: Object = ["resume": true]
+            switch source {
+            case .files(let files): props["files"] = files
+            case .folder(let folder): props["folder"] = folder
+            }
+            updated.append(["id": listenerID, "edge": "bottom", "align": "end",
+                            "content": ["mod": "terminal-background", "props": props]])
+        } else if updated.count == floats.count { return data }
+        root["floating"] = updated.isEmpty ? nil : updated
+        return try encoded(root)
+    }
+}
+
 struct Session: Codable {
     let id: UUID
     let name: String
     let movie: String
     let count: Int? // Older sessions contain one movie and omit this field.
+    let hostPID: pid_t?
     let block: String
     let original: Data
     let glass: Data
 
-    static func make(name: String, movie: String, count: Int = 1, original: Data, base: String) throws -> Session {
+    static func make(name: String, movie: String, count: Int = 1, hostPID: pid_t? = nil, original: Data, base: String) throws -> Session {
         var root = try object(original)
         var block = ""
         guard editTab(&root, id: nil, { content, id in
@@ -105,7 +148,8 @@ struct Session: Codable {
         root["colors"] = colors
         root["window_blur"] = true
         root["terminal_opacity"] = 0.14
-        return Session(id: UUID(), name: name, movie: movie, count: count, block: block, original: original, glass: try encoded(root))
+        return Session(id: UUID(), name: name, movie: movie, count: count, hostPID: hostPID, block: block,
+                       original: original, glass: try encoded(root))
     }
 
     // Restore only the fields we still own. Unrelated edits and new user choices win.
@@ -160,8 +204,8 @@ struct Store {
     }
 
     func session() throws -> Session? {
-        guard FileManager.default.fileExists(atPath: journal.path) else { return nil }
-        return try JSONDecoder().decode(Session.self, from: Data(contentsOf: journal))
+        do { return try JSONDecoder().decode(Session.self, from: Data(contentsOf: journal)) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
     func replace(_ path: URL, expected: Data, with data: Data) throws {

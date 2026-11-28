@@ -24,13 +24,15 @@ On the **Video** tab, **Choose videos…** accepts one or more local MP4, MOV, a
 
 The player follows the Herdr window and shows the current clip across the terminal areas. The sidebar and tabs keep their layout. macOS hides the player in Mission Control. It keeps its full window size so the video already covers the terminals when you return. Herdr’s window blur softens the video, and programs that paint their own cells can cover it. Playback uses your files in place.
 
-Open **Terminal background** again and choose **Stop video** to restore the previous image, colors, and opacity. Switching layouts or quitting Herdr also ends playback. If the helper was forcibly killed, reopening the dialog recovers the saved layout.
+Herdr remembers the video selection for each custom layout. Playback starts from the beginning when you reopen Herdr or return to that layout. A file playlist keeps the selected order, and a folder playlist reads the folder again.
+
+Open **Terminal background** again and choose **Stop video** to forget the selection and restore the previous image, colors, and opacity. If the helper was forcibly killed, reopening the dialog restores the layout's paint settings and lets you clear the saved selection.
 
 ## How playback works
 
 The mod passes the selected files or folder to the bundled macOS helper. The helper plays the videos with AVFoundation in a click-through window immediately behind Herdr. It uses Herdr’s own window capture to find the translucent pane areas when the layout changes. It discards the captured frame after reading its alpha channel. Playback uses stock Herdr and leaves the desktop wallpaper alone.
 
-The helper saves the original layout under `data/terminal-background/video/` before changing its paint settings. On stop it restores the original file. If someone edited the layout during playback, it restores the video settings that still match and keeps their other edits.
+The helper records the selection in a hidden floating block in the layout. That block starts playback when Herdr loads the layout. The helper saves the layout's paint settings under `data/terminal-background/video/` before changing them and restores them when the player exits. If someone edited the layout during playback, it restores the settings that still match and keeps their other edits.
 
 ## Build and verify
 
