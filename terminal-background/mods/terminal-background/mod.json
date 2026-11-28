@@ -1,13 +1,13 @@
 {
   "place": "none",
   "title": "Terminal background",
-  "overlay": { "kind": "dialog", "width": 500, "height": 156 },
+  "overlay": { "kind": "dialog", "width": 414, "height": 172 },
   "palette": [
     {
       "title": "Terminal background",
       "command": "mod.open",
       "args": { "name": "terminal-background" },
-      "words": "wallpaper image video loop appearance"
+      "words": "wallpaper image video playlist folder library loop appearance"
     }
   ]
 }

@@ -85,11 +85,12 @@ struct Session: Codable {
     let id: UUID
     let name: String
     let movie: String
+    let count: Int? // Older sessions contain one movie and omit this field.
     let block: String
     let original: Data
     let glass: Data
 
-    static func make(name: String, movie: String, original: Data, base: String) throws -> Session {
+    static func make(name: String, movie: String, count: Int = 1, original: Data, base: String) throws -> Session {
         var root = try object(original)
         var block = ""
         guard editTab(&root, id: nil, { content, id in
@@ -104,7 +105,7 @@ struct Session: Codable {
         root["colors"] = colors
         root["window_blur"] = true
         root["terminal_opacity"] = 0.14
-        return Session(id: UUID(), name: name, movie: movie, block: block, original: original, glass: try encoded(root))
+        return Session(id: UUID(), name: name, movie: movie, count: count, block: block, original: original, glass: try encoded(root))
     }
 
     // Restore only the fields we still own. Unrelated edits and new user choices win.

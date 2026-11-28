@@ -1,6 +1,7 @@
-import { View, div } from "gpui-kit";
+import { readdir } from "fs/promises";
+import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, layouts, pickFiles, props, readTextFile, shared, theme, window, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, home, layouts, pickFiles, props, readTextFile, shared, theme, window, writeTextFile } from "herdr";
 
 const formats = { png: "png", jpg: "jpeg", jpeg: "jpeg", webp: "webp" };
 const maxBytes = 48 * 1024 * 1024;
@@ -8,10 +9,17 @@ const maxPixels = 36_000_000;
 const shippedLayouts = new Set(["main", "terminals", "win98"]);
 
 async function player(command, ...args) {
-  const home = appHome();
-  const result = await exec(`${home}/mods/terminal-background/video-player`, [command, home, ...args]);
+  const app = appHome();
+  const result = await exec(`${app}/mods/terminal-background/video-player`, [command, app, ...args], { timeout: 130000 });
   if (result.code !== 0) throw new Error(result.stderr.trim() || "The video player could not start.");
   return result.stdout.trim();
+}
+
+async function libraryFolder(kind) {
+  const path = `${home()}/.herdr-terminal-backgrounds/${kind}`;
+  const result = await exec("/bin/mkdir", ["-p", path]);
+  if (result.code !== 0) throw new Error(`Could not open ~/.herdr-terminal-backgrounds/${kind}.`);
+  return path;
 }
 
 async function validateImage(path) {
@@ -65,7 +73,10 @@ export default class TerminalBackground extends View {
   init(_props, cx) {
     this.image = null;
     this.video = null;
+    this.videoCount = 0;
+    this.libraryImages = null;
     this.canPlayVideo = window()?.platform === "macos";
+    this.mode = this.canPlayVideo && localStorage.getItem("media-tab") === "video" ? "video" : "image";
     this.busy = false;
     this.error = null;
     this.ready = checking();
@@ -78,7 +89,10 @@ export default class TerminalBackground extends View {
         if (this.canPlayVideo) {
           try {
             const active = JSON.parse(await player("status"));
-            if (active?.layout === this.layoutName) this.video = active.movie;
+            if (active?.layout === this.layoutName) {
+              this.video = active.movie;
+              this.videoCount = active.count ?? 1;
+            }
           } catch (error) {
             this.error = error.message;
           }
@@ -95,24 +109,37 @@ export default class TerminalBackground extends View {
     });
   }
 
-  change(cx, action) {
+  change(cx, action, selectedImage) {
     if (!this.ready || this.busy) return;
     this.busy = true;
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        if (action === "stop") {
+        if (action === "library-images") {
+          const dir = await libraryFolder("images");
+          const entries = await readdir(dir, { withFileTypes: true });
+          const names = entries.filter(e => !e.isDirectory() && !e.name.startsWith(".") && /\.(png|jpe?g|webp)$/i.test(e.name))
+            .map(e => e.name).sort();
+          if (!names.length) throw new Error("Add PNG, JPEG, or WebP files to ~/.herdr-terminal-backgrounds/images.");
+          this.libraryImages = names.map(name => ({ name, path: `${dir}/${name}` }));
+          return;
+        } else if (action === "stop") {
           await player("stop", this.layoutName);
         } else {
-          const video = action === "video";
-          const path = action === "remove" ? null : (await pickFiles({ prompt: video ? "Choose Video" : "Set Background" }))?.[0];
-          if (path === undefined) return;
+          const video = action === "video" || action === "video-folder";
+          let paths;
+          if (action === "video-folder") paths = [await libraryFolder("videos")];
+          else if (action === "remove") paths = [null];
+          else if (selectedImage) paths = [selectedImage];
+          else paths = await pickFiles({ prompt: video ? "Choose Videos" : "Set Background", multiple: video });
+          if (!paths?.length) return;
+          const [path, ...rest] = paths;
           if (shared("layout") !== this.layoutName) throw new Error("The layout changed. Open Terminal background again.");
           const current = await readLayout(this.layoutName);
           if (video) {
             const t = theme();
-            await player("start", this.layoutName, path, t.background, t.canvas);
+            await player(action === "video-folder" ? "start-folder" : "start", this.layoutName, path, t.background, t.canvas, ...rest);
           } else {
             if (path) await validateImage(path);
             current.frame.background = path ? { image: path, fit: "cover" } : "background";
@@ -131,38 +158,73 @@ export default class TerminalBackground extends View {
     });
   }
 
+  selectMode(cx, mode) {
+    if (this.busy || !this.canPlayVideo || this.video) return;
+    this.mode = mode;
+    this.error = null;
+    localStorage.setItem("media-tab", mode);
+    cx.notify();
+  }
+
   render() {
     const t = theme();
-    const button = (id, label, primary, action, disabled = false) => h_flex().id(id)
-      .h(32).px(12).items_center().rounded(6).border_1().font_medium()
-      .border_color(primary ? t.solid : t.border)
-      .bg(primary ? t.solid : t.surface)
-      .text_color(primary ? t.solid_foreground : t.foreground)
-      .when(disabled, el => el.opacity(0.55))
-      .when(!disabled, el => el.cursor_pointer().hover(s => s.opacity(0.82)).on_click(action))
-      .child(label);
     const disabled = this.busy || !this.ready;
-    const imageName = this.image?.split("/").pop();
-    const videoName = this.video?.split("/").pop();
-    const current = videoName ? `Looping video: ${videoName}` : imageName ? `Current image: ${imageName}` :
-      this.canPlayVideo ? "Choose an image or a video to loop behind your terminals." : "Choose a PNG, JPEG, or WebP image.";
-    return v_flex().id("terminal-background").track_focus(this.focus)
-      .size_full().p(18).gap(8).text_size(13).text_color(t.foreground)
-      .on_key_down((e, cx) => {
-        if (e.key === "enter" && !disabled) {
-          cx.stop_propagation();
-          this.change(cx, this.video ? "stop" : "image");
-        }
-      })
-      .child(div().text_size(16).font_semibold().child("Terminal background"))
-      .child(div().w_full().truncate().text_color(this.error ? t.blocked : t.muted)
-        .child(this.error ?? current))
-      .child(div().flex_1())
-      .child(h_flex().justify_end().gap(8)
-        .child(button("close", "Close", false, () => closeOverlay(props().overlay)))
-        .when(!this.video && Boolean(this.image), el => el.child(button("remove", "Remove image", false, (_e, cx) => this.change(cx, "remove"), disabled)))
-        .when(!this.video, el => el.child(button("choose", "Choose image…", true, (_e, cx) => this.change(cx, "image"), disabled)))
-        .when(this.canPlayVideo, el => el.child(button("video", this.video ? "Stop video" : "Choose video…", Boolean(this.video),
-          (_e, cx) => this.change(cx, this.video ? "stop" : "video"), disabled))));
+    const icon = name => svg(`mods/workspace-chrome/${name}.svg`).size(14).flex_none();
+    const clickable = (el, fn, off = false) => off ? el.opacity(0.55) :
+      el.cursor_pointer().hover(s => s.bg(t.hover)).on_click(fn);
+    const link = (id, label, fn) => clickable(h_flex().id(id).h(30).px(6).items_center().rounded(4)
+      .text_color(t.muted).child(label), fn, disabled);
+    const primary = (label, action) => h_flex().id("primary").h(32).px(12).items_center().rounded(6)
+      .bg(t.solid).text_color(t.solid_foreground).font_medium().child(this.busy ? "Working…" : label)
+      .when(disabled, el => el.opacity(0.55))
+      .when(!disabled, el => el.cursor_pointer().hover(s => s.opacity(0.85)).on_click((_e, cx) => this.change(cx, action)));
+    const tab = (mode, label) => h_flex().id(`tab-${mode}`).h(29).px(2).items_center().border_b(2)
+      .border_color(this.mode === mode ? t.foreground : "#00000000")
+      .text_color(this.mode === mode ? t.foreground : t.muted).font_medium().child(label)
+      .when(!this.busy, el => el.cursor_pointer().on_click((_e, cx) => this.selectMode(cx, mode)));
+    const back = (_e, cx) => { this.libraryImages = null; this.error = null; cx.notify(); };
+    const library = this.libraryImages !== null;
+    const videoTab = this.mode === "video";
+    const action = this.video ? "stop" : videoTab ? "video" : "image";
+    const status = this.videoCount > 1 ? `Looping playlist · ${this.videoCount} videos` :
+      this.video ? `Looping · ${this.video.split("/").pop()}` : videoTab ? "MP4, MOV or M4V · muted, looping playback" :
+      this.image ? this.image.split("/").pop() : "PNG, JPEG or WebP";
+    const header = h_flex().h(24).gap(6).items_center().flex_none()
+      .when(library, el => el.child(clickable(h_flex().id("back").size(24).items_center().justify_center().rounded(4)
+        .tooltip("Back").child(icon("chevron-left")), back, disabled)))
+      .child(div().flex_1().text_size(16).font_semibold().child(library ? "Image library" : "Terminal background"))
+      .child(clickable(h_flex().id("close").size(24).items_center().justify_center().rounded(4).text_color(t.muted)
+        .tooltip("Close").child(icon("x")), () => closeOverlay(props().overlay)));
+    const view = v_flex().id("terminal-background").track_focus(this.focus).size_full().p(16).gap(8)
+      .text_size(13).text_color(t.foreground).child(header);
+    if (library) {
+      return view
+        .when(Boolean(this.error), el => el.child(div().text_color(t.blocked).child(this.error)))
+        .child(v_flex().id("image-list").flex_1().min_h(0).overflow_y_scrollbar()
+          .children(this.libraryImages.map(({ name, path }) => clickable(h_flex().id(path).h(30).flex_none()
+            .px(6).items_center().rounded(4).child(div().min_w(0).truncate().child(name)),
+            (_e, cx) => this.change(cx, "image", path), disabled))));
+    }
+    return view.on_key_down((e, cx) => {
+      if (!disabled && e.key === "enter") {
+        cx.stop_propagation();
+        this.change(cx, action);
+      } else if (!this.video && this.canPlayVideo && (e.key === "left" || e.key === "right")) {
+        cx.stop_propagation();
+        this.selectMode(cx, e.key === "left" ? "image" : "video");
+      }
+    })
+      .when(!this.video && this.canPlayVideo, el => el.child(h_flex().gap(16).border_b(1).border_color(t.border)
+        .child(tab("image", "Image")).child(tab("video", "Video"))))
+      .child(h_flex().flex_1().min_h(0).gap(4).items_center()
+        .child(div().flex_1().min_w(0).text_color(this.error ? t.blocked : t.muted)
+          .when(!this.error, el => el.truncate().tooltip(status)).child(this.error ?? status))
+        .when(!this.video && !videoTab && Boolean(this.image), el => el.child(link("remove", "Remove",
+          (_e, cx) => this.change(cx, "remove")))))
+      .child(h_flex().items_center().justify_between()
+        .child(this.video ? div() : videoTab ?
+          link("video-folder", "Play videos folder", (_e, cx) => this.change(cx, "video-folder")).tooltip("~/.herdr-terminal-backgrounds/videos") :
+          link("library-images", "Browse library images…", (_e, cx) => this.change(cx, "library-images")).tooltip("~/.herdr-terminal-backgrounds/images"))
+        .child(primary(this.video ? "Stop video" : videoTab ? "Choose videos…" : "Choose image…", action)));
   }
 }

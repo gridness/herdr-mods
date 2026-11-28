@@ -16,6 +16,10 @@ let original = Data("""
 let session = try Session.make(name: "custom", movie: "/clip.mov", original: original, base: "#102030")
 let exact = try session.restored(session.glass)
 precondition(exact == original)
+var legacy = try object(JSONEncoder().encode(session))
+legacy.removeValue(forKey: "count")
+let previous = try JSONDecoder().decode(Session.self, from: JSONSerialization.data(withJSONObject: legacy))
+precondition(previous.count == nil && previous.movie == session.movie)
 var changed = try object(session.glass)
 let children = changed["children"] as! [Object]
 precondition(children[0]["background"] as? String == "#00000000")
@@ -55,4 +59,26 @@ precondition(CGImageDestinationFinalize(out))
 let rects = try terminalRects(png)
 precondition(rects.count == 2 && abs(rects[0].minX-0.20) < 0.001 && abs(rects[1].minX-0.55) < 0.001)
 precondition(abs(rects[0].minY-8.0/60) < 0.001 && abs(rects[1].height-40.0/60) < 0.001)
-print("Layout restoration and terminal masking passed.")
+
+let folder = dir.appendingPathComponent("videos")
+try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+for name in ["10 end.M4V", "2 start.mov", ".hidden.mp4", "notes.txt"] {
+    try Data().write(to: folder.appendingPathComponent(name))
+}
+try FileManager.default.createDirectory(at: folder.appendingPathComponent("nested.mp4"), withIntermediateDirectories: true)
+let ordered = try videosInFolder(folder.path).map { URL(fileURLWithPath: $0).lastPathComponent }
+precondition(ordered == ["2 start.mov", "10 end.M4V"])
+// Swiping into the overview, waiting there, clicking a thumbnail, and returning
+// never changes the underlying panel frame. A subsequent real resize still works.
+var placement = WindowPlacement()
+let full = CGRect(x: 95, y: 37, width: 1280, height: 821)
+let thumb = CGRect(x: 309, y: 486, width: 565, height: 363)
+let placed = Data([1])
+precondition(placement.update(observed: full, savedPlacement: placed, mouseDown: false) == full)
+for down in [false, false, true, false] {
+    precondition(placement.update(observed: thumb, savedPlacement: placed, mouseDown: down) == full)
+}
+precondition(placement.update(observed: full, savedPlacement: placed, mouseDown: false) == full)
+let resized = CGRect(x: 100, y: 40, width: 1000, height: 680)
+precondition(placement.update(observed: resized, savedPlacement: Data([2]), mouseDown: false) == resized)
+print("Layout restoration, masking, library ordering, and Mission Control placement passed.")

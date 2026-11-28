@@ -6,38 +6,15 @@ func validColor(_ text: String) -> Bool {
     text.first == "#" && [7, 9].contains(text.count) && text.dropFirst().allSatisfy(\.isHexDigit)
 }
 
-func videoItem(_ path: String) throws -> AVPlayerItem {
-    let url = URL(fileURLWithPath: path)
-    guard path.hasPrefix("/"), ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()),
-          (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-          FileManager.default.isReadableFile(atPath: path) else { throw Problem("Choose a readable local MP4, MOV, or M4V file.") }
-    let asset = AVURLAsset(url: url, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
-    // Validate before touching the layout. The AppKit run loop starts after this check.
-    let loaded = DispatchSemaphore(value: 0)
-    var usable = false
-    let loading = Task.detached {
-        defer { loaded.signal() }
-        let (playable, protected, duration) = try await asset.load(.isPlayable, .hasProtectedContent, .duration)
-        let tracks = try await asset.loadTracks(withMediaType: .video)
-        usable = playable && !protected && !tracks.isEmpty && duration.seconds.isFinite && duration.seconds > 0
-    }
-    guard loaded.wait(timeout: .now() + 12) == .success else {
-        loading.cancel()
-        throw Problem("The video took too long to open.")
-    }
-    guard usable else { throw Problem("macOS could not play a video track in that file.") }
-    return AVPlayerItem(asset: asset)
-}
-
-func worker(_ store: Store, name: String, movie: String, base: String, canvas: String, ready: () throws -> Void) throws {
+func worker(_ store: Store, name: String, paths: [String], base: String, canvas: String, ready: () throws -> Void) throws {
     guard let lock = try store.lock() else { throw Problem("Another background player is active. Stop it first.") }
     defer { close(lock) }
     try store.recover()
     let layout = try store.layout(name)
     let host = try Host(home: store.home)
-    let item = try videoItem(movie)
-    let session = try Session.make(name: name, movie: movie, original: Data(contentsOf: layout), base: base)
-    let player = try Player(store: store, session: session, host: host, item: item, canvas: canvas)
+    let assets = try videoAssets(paths)
+    let session = try Session.make(name: name, movie: paths[0], count: paths.count, original: Data(contentsOf: layout), base: base)
+    let player = try Player(store: store, session: session, host: host, assets: assets, canvas: canvas)
     guard try host.request(["status": true])["layout"] as? String == name else { throw Problem("The active layout changed. Open Terminal background again.") }
     try JSONEncoder().encode(session).write(to: store.journal, options: .atomic)
     do { try store.replace(layout, expected: session.original, with: session.glass) }
@@ -55,18 +32,18 @@ func worker(_ store: Store, name: String, movie: String, base: String, canvas: S
     try store.recover()
 }
 
-func start(_ store: Store, args: [String]) throws {
+func start(_ store: Store, args: [String], folder: Bool) throws {
     let replyID = UUID()
     let reply = store.dir.appendingPathComponent(replyID.uuidString)
     defer { try? FileManager.default.removeItem(at: reply) }
     let child = Process()
     child.executableURL = Bundle.main.executableURL
-    child.arguments = ["play", store.home.path] + args + [replyID.uuidString]
+    child.arguments = [folder ? "play-folder" : "play", store.home.path] + args + [replyID.uuidString]
     child.standardInput = FileHandle.nullDevice
     child.standardOutput = FileHandle.nullDevice
     child.standardError = FileHandle.nullDevice
     try child.run()
-    let until = Date().addingTimeInterval(18)
+    let until = Date().addingTimeInterval(folder || args.count > 4 ? 120 : 18)
     repeat {
         if let message = try? String(contentsOf: reply, encoding: .utf8) {
             if message == "ok" { return }
@@ -111,26 +88,29 @@ func command(_ args: [String]) throws {
             try store.recover()
             print("null")
         } else if let session = try store.session() {
-            var state: Object = ["layout": session.name, "movie": session.movie]
+            var state: Object = ["layout": session.name, "movie": session.movie, "count": session.count ?? 1]
             if let playback = try? JSONDecoder().decode(Playback.self, from: Data(contentsOf: store.playbackFile)),
                playback.id == session.id {
                 state["looped"] = playback.looped
                 state["muted"] = playback.muted
                 state["panes"] = playback.panes
+                state["index"] = playback.index ?? 0
+                state["movie"] = playback.movie ?? session.movie
             }
             let data = try JSONSerialization.data(withJSONObject: state)
             print(String(decoding: data, as: UTF8.self))
         } else { print("null") }
     case ("stop", 3): try stop(store, name: args[2])
-    case ("start", 6):
+    case ("start", 6...), ("start-folder", 6):
         guard validColor(args[4]), validColor(args[5]) else { throw Problem("Cannot read the layout colors.") }
-        try start(store, args: Array(args.dropFirst(2)))
-    case ("play", 7):
-        guard let id = UUID(uuidString: args[6]), validColor(args[4]), validColor(args[5]) else { throw Problem("Invalid video session.") }
+        try start(store, args: Array(args.dropFirst(2)), folder: args[0] == "start-folder")
+    case ("play", 7...), ("play-folder", 7):
+        guard let id = UUID(uuidString: args[args.count-1]), validColor(args[4]), validColor(args[5]) else { throw Problem("Invalid video session.") }
         let reply = store.dir.appendingPathComponent(id.uuidString)
         var started = false
         do {
-            try worker(store, name: args[2], movie: args[3], base: args[4], canvas: args[5]) {
+            let paths = args[0] == "play-folder" ? try videosInFolder(args[3]) : [args[3]] + args.dropFirst(6).dropLast()
+            try worker(store, name: args[2], paths: paths, base: args[4], canvas: args[5]) {
                 try Data("ok".utf8).write(to: reply, options: .atomic)
                 started = true
             }

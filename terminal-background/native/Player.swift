@@ -6,6 +6,8 @@ struct Playback: Codable, Equatable {
     let muted: Bool
     let looped: Bool
     let panes: Int
+    let index: Int?
+    let movie: String?
 }
 
 final class Player {
@@ -13,9 +15,9 @@ final class Player {
     let session: Session
     let host: Host
     let application: NSRunningApplication
-    let window: NSWindow
-    let player = AVQueuePlayer()
-    let looper: AVPlayerLooper
+    let window: NSPanel
+    let playlist: MovieQueue
+    var player: AVQueuePlayer { playlist.player }
     let layer: AVPlayerLayer
     let mask = CAShapeLayer()
     private let inspector = DispatchQueue(label: "terminal-background.panes")
@@ -26,21 +28,29 @@ final class Player {
     private var regions: [CGRect] = []
     private var wasDragging = false
     private var reported: Playback?
+    private var targetWindow: Int?
+    private var placed = false
+    private var hostWasActive = false
+    private var placement = WindowPlacement()
     private var timer: Timer?
     private var stopSignals: [DispatchSourceSignal] = []
 
-    init(store: Store, session: Session, host: Host, item: AVPlayerItem, canvas: String) throws {
+    init(store: Store, session: Session, host: Host, assets: [AVURLAsset], canvas: String) throws {
         guard let app = NSRunningApplication(processIdentifier: host.pid) else { throw Problem("Herdr closed.") }
         self.store = store
         self.session = session
         self.host = host
         self.application = app
         NSApplication.shared.setActivationPolicy(.accessory)
-        window = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.hidesOnDeactivate = false
+        window.level = .normal
         window.ignoresMouseEvents = true
         window.isReleasedWhenClosed = false
         window.hasShadow = false
-        window.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
+        window.collectionBehavior = [.transient, .fullScreenAuxiliary, .ignoresCycle]
+        window.animationBehavior = .none
+        window.isExcludedFromWindowsMenu = true
         let rgb = UInt32(canvas.dropFirst().prefix(6), radix: 16) ?? 0x111111
         window.backgroundColor = NSColor(srgbRed: CGFloat((rgb >> 16) & 255)/255,
                                          green: CGFloat((rgb >> 8) & 255)/255, blue: CGFloat(rgb & 255)/255, alpha: 1)
@@ -48,9 +58,8 @@ final class Player {
         view.wantsLayer = true
         view.layer?.backgroundColor = window.backgroundColor.cgColor
         window.contentView = view
-        player.isMuted = true
-        looper = AVPlayerLooper(player: player, templateItem: item)
-        layer = AVPlayerLayer(player: player)
+        playlist = MovieQueue(assets)
+        layer = AVPlayerLayer(player: playlist.player)
         layer.videoGravity = .resizeAspectFill
         mask.fillColor = NSColor.white.cgColor
         layer.mask = mask
@@ -136,12 +145,13 @@ final class Player {
     }
 
     private func tick() {
-        if application.isTerminated || looper.status == .failed || player.currentItem?.status == .failed ||
+        if application.isTerminated || playlist.failed ||
             (try? String(contentsOf: store.stopFile, encoding: .utf8)) == session.id.uuidString {
             finish()
             return
         }
-        let playback = Playback(id: session.id, muted: player.isMuted, looped: looper.loopCount > 0, panes: regions.count)
+        let playback = Playback(id: session.id, muted: player.isMuted, looped: playlist.looped, panes: regions.count,
+                                index: playlist.index, movie: playlist.currentPath)
         if reported != playback, let data = try? JSONEncoder().encode(playback) {
             try? data.write(to: store.playbackFile, options: .atomic)
             reported = playback
@@ -155,23 +165,34 @@ final class Player {
                   let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary) else { return nil }
             return (id, bounds)
         }
-        guard let (id, b) = candidates.max(by: { $0.1.width*$0.1.height < $1.1.width*$1.1.height }), !application.isHidden else {
-            if window.isVisible { window.orderOut(nil); needsMask = true }
+        if targetWindow == nil {
+            targetWindow = candidates.max(by: { $0.1.width*$0.1.height < $1.1.width*$1.1.height })?.0
+        }
+        guard let (id, b) = candidates.first(where: { $0.0 == targetWindow }), !application.isHidden else {
+            if placed { window.orderOut(nil); placed = false; needsMask = true }
+            hostWasActive = false
             player.pause()
             inspect(visible: false)
             return
         }
-        let frame = CGRect(x: b.minX, y: CGDisplayBounds(CGMainDisplayID()).height-b.maxY, width: b.width, height: b.height)
+        let active = application.isActive
+        let dragging = active && NSEvent.pressedMouseButtons != 0
+        let record = try? Data(contentsOf: store.home.appendingPathComponent("window.json"))
+        let actual = placement.update(observed: b, savedPlacement: record, mouseDown: dragging)
+        let frame = CGRect(x: actual.minX, y: CGDisplayBounds(CGMainDisplayID()).height-actual.maxY,
+                           width: actual.width, height: actual.height)
         if window.frame != frame {
             let resized = window.frame.size != frame.size
             window.setFrame(frame, display: false)
             if resized { needsMask = true; updateMask() }
         }
-        let ids = normal.compactMap { $0[kCGWindowNumber as String] as? Int }
-        if let index = ids.firstIndex(of: id), index+1 >= ids.count || ids[index+1] != window.windowNumber {
+        // AppKit temporarily removes transient windows from the stack in Mission Control.
+        // Reorder only when attaching to Herdr or when the user brings Herdr forward.
+        if !placed || (active && !hostWasActive) {
             window.order(.below, relativeTo: id)
+            placed = true
         }
-        let dragging = application.isActive && NSEvent.pressedMouseButtons != 0
+        hostWasActive = active
         if wasDragging && !dragging { needsMask = true }
         wasDragging = dragging
         if !dragging { inspect(visible: true) }
