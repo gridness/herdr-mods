@@ -1,30 +1,35 @@
 # Terminal background
 
-Choose a local image to show behind the text in every terminal pane in the current layout. The picker and styling come from [Vercel for Herdr](https://github.com/gridness/herdr-vercel).
+Choose a local image or a muted, looping video to show behind the terminal text in your current Herdr layout. The picker and styling come from [Vercel for Herdr](https://github.com/gridness/herdr-vercel).
 
 ![A background image behind two terminal panes in Herdr](preview.png)
 
-## What you see
+## Install
 
-**Terminal background** opens a 410 × 156 dialog using your layout's colors. The dialog shows the current image name, a button to choose an image, and a remove button when an image is set.
+On macOS, copy the whole `mods/terminal-background/` directory into `~/.config/herdr-app/mods/`, or into the `mods/` directory of your custom Herdr home. The directory includes the executable `video-player`. Video playback requires macOS 13 or later. The bundled helper runs on Apple silicon and Intel.
 
-## How it behaves
+Open a custom layout and choose **Terminal background** from the command palette. Duplicate a built-in layout first. The layout needs a block with `content.tab` set to `active`.
 
-- **Choose image** opens the system file picker. A valid image fills each terminal pane with cover fit and the terminal opacity changes to `0.68`.
-- **Remove image** restores the theme's solid `background` color and opacity `1`. Cancelling the picker keeps the current image.
+## Images
 
-## Built from
+**Choose image** accepts a readable PNG, JPEG, or WebP up to 48 MiB and 36 megapixels. The mod sets the pane background to the file with cover fit and sets terminal opacity to `0.68`. Keep the file at the selected path. **Remove image** restores the theme background and opacity `1`. Layouts that frame panes only when split show the image after the first split.
 
-On macOS, copy `mods/terminal-background/` to `~/.config/herdr-app/mods/`. Switch to a custom layout, then choose **Terminal background** from the command palette. For a built-in layout, duplicate it first.
+## Videos
 
-The mod uses `pickFiles()` and validates the selected file locally with `/usr/bin/stat` and `/usr/bin/sips`. It updates the active terminal tab block's `content.pane.background` and the current layout's root `terminal_opacity` with `writeTextFile()`. It uses the image in place.
+**Choose video** accepts local MP4, MOV, and M4V files with a video track that macOS can play. The clip loops from the beginning and stays muted, including files with an audio track. Cancelling the picker or choosing an unreadable clip keeps the current background.
 
-## Watch out
+The player follows the Herdr window and shows one video across the terminal areas. The sidebar and tabs keep their layout. Herdr’s window blur softens the video, and programs that paint their own cells can cover it. Playback uses the selected file in place.
 
-- Use a readable PNG, JPEG, or WebP up to 48 MiB and 36 megapixels. Keep it at the selected path. Terminal programs that paint their own background can cover the image.
-- The active layout needs a block with `content.tab: "active"`. Layouts that frame split panes only show the image after you split the tab. The mod changes the active layout file only.
+Open **Terminal background** again and choose **Stop video** to restore the previous image, colors, and opacity. Switching layouts or quitting Herdr also ends playback. If the helper was forcibly killed, reopening the dialog recovers the saved layout.
 
-## Done when
+## How playback works
 
-- `herdr-app check ~/.config/herdr-app/mods/terminal-background` passes.
-- Choosing a valid image shows it in split terminal panes. Removing restores the solid background. Unsupported files and cancelled picks leave the layout as it was.
+The mod passes the file path directly to the bundled macOS helper. The helper plays it with AVFoundation in a click-through window immediately behind Herdr. It uses Herdr’s own window capture to find the translucent pane areas when the layout changes. It discards the captured frame after reading its alpha channel. Playback uses stock Herdr and leaves the desktop wallpaper alone.
+
+The helper saves the original layout under `data/terminal-background/video/` before changing its paint settings. On stop it restores the original file. If someone edited the layout during playback, it restores the video settings that still match and keeps their other edits.
+
+## Build and verify
+
+The [Swift source and build script](native/) are included. To rebuild the universal helper on macOS with the Xcode command line tools and Python 3, run `python3 terminal-background/native/build.py` from the repository root.
+
+Run `herdr-app check ~/.config/herdr-app/mods/terminal-background` to check the installed dialog. To verify playback, pick a short clip with sound, watch it cross the loop point, then stop it and check that the previous background returns.

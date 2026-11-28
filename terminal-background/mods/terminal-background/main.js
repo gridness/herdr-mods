@@ -1,11 +1,18 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, layouts, pickFiles, props, readTextFile, shared, theme, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, layouts, pickFiles, props, readTextFile, shared, theme, window, writeTextFile } from "herdr";
 
 const formats = { png: "png", jpg: "jpeg", jpeg: "jpeg", webp: "webp" };
 const maxBytes = 48 * 1024 * 1024;
 const maxPixels = 36_000_000;
 const shippedLayouts = new Set(["main", "terminals", "win98"]);
+
+async function player(command, ...args) {
+  const home = appHome();
+  const result = await exec(`${home}/mods/terminal-background/video-player`, [command, home, ...args]);
+  if (result.code !== 0) throw new Error(result.stderr.trim() || "The video player could not start.");
+  return result.stdout.trim();
+}
 
 async function validateImage(path) {
   const extension = /\.(png|jpe?g|webp)$/i.exec(path)?.[1].toLowerCase();
@@ -57,6 +64,8 @@ async function readLayout(name) {
 export default class TerminalBackground extends View {
   init(_props, cx) {
     this.image = null;
+    this.video = null;
+    this.canPlayVideo = window()?.platform === "macos";
     this.busy = false;
     this.error = null;
     this.ready = checking();
@@ -66,8 +75,18 @@ export default class TerminalBackground extends View {
     if (this.ready) return;
     cx.spawn(async (cx) => {
       try {
-        const { frame } = await readLayout(this.layoutName);
-        this.image = frame.background?.image ?? null;
+        if (this.canPlayVideo) {
+          try {
+            const active = JSON.parse(await player("status"));
+            if (active?.layout === this.layoutName) this.video = active.movie;
+          } catch (error) {
+            this.error = error.message;
+          }
+        }
+        if (!this.video) {
+          const { frame } = await readLayout(this.layoutName);
+          this.image = frame.background?.image ?? null;
+        }
         this.ready = true;
       } catch (error) {
         this.error = error.message;
@@ -76,22 +95,32 @@ export default class TerminalBackground extends View {
     });
   }
 
-  change(cx, remove = false) {
+  change(cx, action) {
     if (!this.ready || this.busy) return;
     this.busy = true;
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const image = remove ? null : (await pickFiles({ prompt: "Set Background" }))?.[0];
-        if (image === undefined) return;
-        if (image) await validateImage(image);
-        const { path, original, layout, frame } = await readLayout(this.layoutName);
-        frame.background = image ? { image, fit: "cover" } : "background";
-        layout.terminal_opacity = image ? 0.68 : 1;
-        // ASVS 1.2.3: serialize the selected path as JSON and reject a stale config write.
-        await writeTextFile(path, `${JSON.stringify(layout, null, 2)}\n`, original);
-        this.image = image;
+        if (action === "stop") {
+          await player("stop", this.layoutName);
+        } else {
+          const video = action === "video";
+          const path = action === "remove" ? null : (await pickFiles({ prompt: video ? "Choose Video" : "Set Background" }))?.[0];
+          if (path === undefined) return;
+          if (shared("layout") !== this.layoutName) throw new Error("The layout changed. Open Terminal background again.");
+          const current = await readLayout(this.layoutName);
+          if (video) {
+            const t = theme();
+            await player("start", this.layoutName, path, t.background, t.canvas);
+          } else {
+            if (path) await validateImage(path);
+            current.frame.background = path ? { image: path, fit: "cover" } : "background";
+            current.layout.terminal_opacity = path ? 0.68 : 1;
+            await writeTextFile(current.path, `${JSON.stringify(current.layout, null, 2)}\n`, current.original);
+            this.image = path;
+          }
+        }
         closeOverlay(props().overlay);
       } catch (error) {
         this.error = error.message;
@@ -114,21 +143,26 @@ export default class TerminalBackground extends View {
       .child(label);
     const disabled = this.busy || !this.ready;
     const imageName = this.image?.split("/").pop();
+    const videoName = this.video?.split("/").pop();
+    const current = videoName ? `Looping video: ${videoName}` : imageName ? `Current image: ${imageName}` :
+      this.canPlayVideo ? "Choose an image or a video to loop behind your terminals." : "Choose a PNG, JPEG, or WebP image.";
     return v_flex().id("terminal-background").track_focus(this.focus)
       .size_full().p(18).gap(8).text_size(13).text_color(t.foreground)
       .on_key_down((e, cx) => {
         if (e.key === "enter" && !disabled) {
           cx.stop_propagation();
-          this.change(cx);
+          this.change(cx, this.video ? "stop" : "image");
         }
       })
       .child(div().text_size(16).font_semibold().child("Terminal background"))
       .child(div().w_full().truncate().text_color(this.error ? t.blocked : t.muted)
-        .child(this.error ?? (imageName ? `Current image: ${imageName}` : "Choose a PNG, JPEG, or WebP image.")))
+        .child(this.error ?? current))
       .child(div().flex_1())
       .child(h_flex().justify_end().gap(8)
-        .when(Boolean(this.image), el => el.child(button("remove", "Remove image", false, (_e, cx) => this.change(cx, true), disabled)))
         .child(button("close", "Close", false, () => closeOverlay(props().overlay)))
-        .child(button("choose", this.busy ? "Working…" : "Choose image…", true, (_e, cx) => this.change(cx), disabled)));
+        .when(!this.video && Boolean(this.image), el => el.child(button("remove", "Remove image", false, (_e, cx) => this.change(cx, "remove"), disabled)))
+        .when(!this.video, el => el.child(button("choose", "Choose image…", true, (_e, cx) => this.change(cx, "image"), disabled)))
+        .when(this.canPlayVideo, el => el.child(button("video", this.video ? "Stop video" : "Choose video…", Boolean(this.video),
+          (_e, cx) => this.change(cx, this.video ? "stop" : "video"), disabled))));
   }
 }
