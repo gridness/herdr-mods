@@ -16,7 +16,9 @@ The listener takes up no space in the layout. Open **Random sounds** from the co
 
 ## Built from
 
-Copy `mods/random-sounds/` to `~/.config/herdr-app/mods/`. Create the two sound directories if needed and add MP3 files. In each custom layout that should play sounds, append this object to its root `floating` array. Create the array if needed. If you use a built-in layout, duplicate it first.
+Copy `mods/random-sounds/` to `~/.config/herdr-app/mods/`. Create the two sound directories if needed and add MP3 files.
+
+Run `herdr-app status` to find the active `layout`. If you use a built-in layout, duplicate it and switch to the copy. In `~/.config/herdr-app/layouts/<layout>.json`, add this listener to the root `floating` array. Create the array if needed. Repeat for each custom layout where you want agent alerts.
 
 ```json
 {
@@ -38,4 +40,5 @@ The listener uses `terminals()` for raw Herdr Core reports from terminals in the
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/random-sounds` passes.
+- With the layout active, `herdr-app status` lists `random-sounds` under `floats`. If the preview buttons play but agent events are silent, check this first. The palette can preview clips even when the layout has no listener.
 - The preview buttons use their respective pools. A new `blocked` or `done` status on a running agent rings once, and a layout reload leaves existing statuses quiet.
