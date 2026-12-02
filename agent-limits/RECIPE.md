@@ -1,0 +1,89 @@
+# Agent limits
+
+Track remaining usage quotas for installed coding agent CLIs right above the **Settings** button in Herdr's left sidebar. Auto-detects Antigravity (`agy`), Codex (`codex`), and Claude Code (`claude`), renders compact theme-colored progress bars inline, and opens a full breakdown overlay on click or from the Command Palette.
+
+![Herdr sidebar showing the Agent limits block above Settings alongside the Agent limits detail overlay](preview.png)
+
+## What you see
+
+- **Expanded sidebar (`>= 160 px` wide, default `152 px` block height):** Sits directly above `sidebar-footer` on `t.chrome` with a `1 px` `t.border` top divider. A `26 px` header shows **Limits** on the left (with a `5 px` `t.working` dot if any provider is stale or errored) and a `refresh.svg` button on the right (spinning `workspace-chrome/spinner.svg` while refreshing). Below it, each detected **Provider**'s **Model Groups** render as clickable rows with the `12 px` provider icon (`icons/antigravity.svg`, `icons/codex.svg`, `icons/claude.svg`), a short group label (`Gemini`, `Claude / GPT`, `Codex`, `Claude`, falling back to raw names), and `4 px` rounded progress bars with right-aligned percentages. Two-bucket groups place `5h` and `7d` side by side; single-bucket groups (such as Codex `prolite`'s weekly window) span the full row width. Rows scroll vertically if more than 3 appear.
+- **Collapsed sidebar rail (`< 160 px` wide):** Stacks one `22 px` centered row per installed provider showing its `13 px` icon and its lowest remaining percentage, tinted by **Quota Health**, with a combined multi-provider hover tooltip.
+- **Quota Health colors & percentages:** Healthy (`> 30%`) fills with `t.muted`, Low (`11–30%`) with `t.working`, and Critical (`<= 10%`) with `t.blocked`. Strictly positive sub-1% values clamp to `<1%` and values below `100%` that round up clamp to `99%`, so only exact `0` reads `0%` and only exact `1` reads `100%`.
+- **Detail overlay (`420 × 500 px` popup on sidebar click, `440 × 520 px` dialog from Command Palette):** Stacked `t.surface` cards per detected provider showing provider icon, name, optional plan badge (e.g. `prolite`), `Updated Xm ago`, per-provider refresh button, full model group names and descriptions, full-width `5 px` bars, live reset countdowns (`Resets in 2h 25m`, `Full — window starts on use` for untouched epoch-zero windows, `Resetting soon` past due), provider extras when present (e.g. Codex free reset credits), and a footer with polling cadence and **Refresh all**.
+
+## How it behaves
+
+- **Auto-detection:** Detects which of `agy`, `codex`, and `claude` are installed via `knownAgents()` and `PATH` checks (plus an existing Claude snapshot file). Uninstalled providers stay hidden. Installed providers that are signed out or need setup show a compact muted row inline with setup instructions inside the detail overlay.
+- **Independent per-provider refresh & caching:** Each provider keeps its own persisted **Usage Snapshot**, in-flight guard, and stale/error state in `shared("agent-limits.state")` so a slow or failing provider never blocks healthy ones or wipes cached bars.
+- **Visibility-aware polling:** Polls pollable providers (`agy`, `codex`) every 5 minutes while `window()?.visible` is true, pauses while hidden, and refreshes stale providers on return.
+- **Agent-matched turn triggers:** Watches live `terminals()` snapshots. When an `antigravity` or `codex` terminal leaves `working` (or advances `turn` into `done`/`blocked`), schedules a `15 s` debounced refresh for that provider only, bounded by a `60 s` automatic cooldown.
+- **Claude Code reactive bridge:** Watches the directory containing `~/.config/herdr-app/data/agent-limits/claude-limits.json` via `watchFolder()` and refreshes immediately whenever Claude Code's `statusLine` script writes an updated snapshot.
+- **Passive only:** Never sends Herdr `notify()` toasts.
+
+## Built from
+
+Copy `mods/agent-limits/` to `~/.config/herdr-app/mods/agent-limits/` (ensure `codex-limits.py` and `claude-statusline.sh` remain executable).
+
+Duplicate a shipped layout (such as `main`) before editing. In `~/.config/herdr-app/layouts/<layout>.json`, insert this block inside `sidebar.children` directly between `sidebar-lists` and `sidebar-footer`:
+
+```json
+{
+  "id": "agent-limits",
+  "type": "block",
+  "size": { "px": 152 },
+  "content": { "mod": "agent-limits" }
+}
+```
+
+Optional layout `props` overrides:
+
+```json
+{
+  "mod": "agent-limits",
+  "props": {
+    "providers": ["agy", "codex", "claude"],
+    "pollMinutes": 5,
+    "lowThreshold": 30,
+    "criticalThreshold": 10,
+    "agyPath": "agy",
+    "codexPath": "codex",
+    "claudePath": "claude",
+    "claudeSnapshotPath": "~/.config/herdr-app/data/agent-limits/claude-limits.json"
+  }
+}
+```
+
+### Provider data sources
+
+- **Antigravity (`agy`):** Runs `exec("agy", ["usage", "--json"], { timeout: 45000 })` and parses `command.data.groups`.
+- **Codex (`codex`):** Runs `exec("python3", ["~/.config/herdr-app/mods/agent-limits/codex-limits.py", "codex"], { timeout: 15000 })`, which performs an official `codex app-server --stdio` JSON-RPC `account/rateLimits/read` handshake and exits cleanly.
+- **Claude Code (`claude`):** Uses Claude Code's documented `statusLine` JSON (`rate_limits.five_hour`, `rate_limits.seven_day`). Add this to `~/.claude/settings.json`:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "~/.config/herdr-app/mods/agent-limits/claude-statusline.sh"
+  }
+}
+```
+
+If you already run a custom Claude Code statusline script, append it as arguments (`~/.config/herdr-app/mods/agent-limits/claude-statusline.sh /path/to/your-statusline.sh`) and the bridge will capture `rate_limits` and forward `stdin` to your script unchanged. Or point `props.claudeSnapshotPath` at any JSON file written by your own statusline.
+
+### Herdr APIs & files
+
+- Uses `exec`, `knownAgents`, `readTextFile`, `watchFolder`, `terminals`, `layout`, `window`, `theme`, `props`, `shared`, `setShared`, `openOverlay`, `closeOverlay`, `checking`, `appHome`, and `home` from `"herdr"`, plus `fs/promises` and `path`.
+- Ships `mod.json` (with the `Agent limits` Command Palette entry), `main.js`, `providers.js`, `refresh.svg`, `codex-limits.py`, and `claude-statusline.sh`. Uses Herdr's shipped `icons/antigravity.svg`, `icons/codex.svg`, `icons/claude.svg`, `mods/workspace-chrome/spinner.svg`, and `mods/workspace-chrome/x.svg`.
+
+## Watch out
+
+- `agy usage --json` boots Antigravity's language server briefly and typically takes ~3–15 seconds per call; cached snapshots in `shared.json` keep startup and reloads instant while refreshes run in the background.
+- Codex's `codex-limits.py` helper requires `python3` and a `codex` CLI supporting `codex app-server --stdio` and `account/rateLimits/read`.
+- Claude Code does not expose a non-interactive usage CLI command; it only updates after you configure `statusLine` (or `props.claudeSnapshotPath`) and run a Pro/Max Claude Code turn.
+- A fixed sidebar `size.px` of `152` fits 3 model-group rows cleanly above `Settings`; if 4+ rows are active (for example with all three providers enabled), the block scrolls vertically unless you increase `size.px` in your layout JSON.
+
+## Done when
+
+- `herdr-app check ~/.config/herdr-app/mods/agent-limits` passes with zero errors or warnings.
+- `herdr-app status` reports `"errors": []` with the layout active.
+- `herdr-app shot` confirms the **Limits** block renders cleanly right above **Settings** with aligned bars and percentages, and `herdr-app do mod.open --name agent-limits` displays every detected provider's full breakdown and reset countdowns.

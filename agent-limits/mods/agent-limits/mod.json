@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "title": "Agent limits",
+  "overlay": { "kind": "dialog", "width": 440, "height": 520 },
+  "palette": [
+    {
+      "title": "Agent limits",
+      "command": "mod.open",
+      "args": { "name": "agent-limits" },
+      "words": "quota usage remaining agy antigravity codex claude limits"
+    }
+  ]
+}
