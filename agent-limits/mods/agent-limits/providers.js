@@ -40,6 +40,8 @@ export function resolveConfig(rawProps) {
     ? Math.max(0, Math.min(lowThreshold, Number(p.criticalThreshold)))
     : 10;
   const refreshHz = Number(p.refreshHz) === 120 ? 120 : 60;
+  const view = p.view === "rings" ? "rings" : "bars";
+  const primaryOnly = p.primaryOnly === true;
 
   const defaultClaudeSnapshot = `${appHome()}/data/agent-limits/claude-limits.json`;
   const rawClaudePath = typeof p.claudeSnapshotPath === "string" && p.claudeSnapshotPath.trim()
@@ -53,6 +55,8 @@ export function resolveConfig(rawProps) {
     lowThreshold,
     criticalThreshold,
     refreshHz,
+    view,
+    primaryOnly,
     agyPath: cleanExecutable(p.agyPath),
     codexPath: cleanExecutable(p.codexPath),
     claudePath: cleanExecutable(p.claudePath),
@@ -85,6 +89,28 @@ export function barWidthPercent(fraction) {
   return Math.max(2, Math.min(99, Math.round(f * 100)));
 }
 
+export function ringStep(fraction) {
+  const f = clampFraction(fraction);
+  if (f === null || f <= 0) return "00";
+  if (f >= 1) return "50";
+  const step = Math.max(1, Math.min(49, Math.round(f * 50)));
+  return String(step).padStart(2, "0");
+}
+
+export function selectSidebarGroups(providerId, snapshot, config) {
+  const groups = snapshot?.groups ?? [];
+  if (!config?.primaryOnly || groups.length <= 1) return groups;
+  if (providerId === "agy") {
+    const primary = groups.find((g) => /gemini/i.test(g.shortName || g.name || ""));
+    return [primary ?? groups[0]];
+  }
+  if (providerId === "codex") {
+    const primary = groups.find((g) => g.id === "codex-codex" || /^codex$/i.test(g.shortName || ""));
+    return [primary ?? groups[0]];
+  }
+  return [groups[0]];
+}
+
 export function quotaHealth(fraction, config) {
   const f = clampFraction(fraction);
   if (f === null) return "healthy";
@@ -94,15 +120,15 @@ export function quotaHealth(fraction, config) {
   return "healthy";
 }
 
-export function healthColor(health, t) {
+export function healthColor(health, t, style = "rings") {
   if (health === "critical") return t.blocked;
   if (health === "low") return t.working;
-  return t.muted;
+  return style === "bars" ? t.muted : (t.done || t.accent || t.muted);
 }
 
-export function worstFraction(snapshot) {
+export function worstFraction(snapshot, groupsOverride = null) {
   let min = null;
-  for (const group of snapshot?.groups ?? []) {
+  for (const group of groupsOverride ?? snapshot?.groups ?? []) {
     for (const bucket of group.buckets ?? []) {
       const f = clampFraction(bucket.remaining);
       if (f === null) continue;

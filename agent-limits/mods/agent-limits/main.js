@@ -7,6 +7,7 @@ import {
   layout,
   openOverlay,
   props,
+  run,
   setShared,
   shared,
   terminals,
@@ -25,12 +26,15 @@ import {
   healthColor,
   quotaHealth,
   resolveConfig,
+  ringStep,
+  selectSidebarGroups,
   worstFraction,
 } from "./providers.js";
 
 const STATE_KEY = "agent-limits.state";
 const HOST_KEY = "agent-limits.host";
 const CMD_KEY = "agent-limits.command";
+const PREFS_KEY = "agent-limits.prefs";
 
 const TURN_DEBOUNCE_MS = 15000;
 const AUTO_COOLDOWN_MS = 60000;
@@ -118,6 +122,15 @@ function isEntryRefreshing(entry, now) {
   if (!entry?.refreshing) return false;
   if (typeof entry.refreshingAt !== "number") return false;
   return now - entry.refreshingAt < STALE_REFRESH_LOCK_MS;
+}
+
+function readPrefs(config) {
+  const raw = shared(PREFS_KEY);
+  const saved = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  return {
+    view: saved.view === "bars" || saved.view === "rings" ? saved.view : config.view,
+    primaryOnly: typeof saved.primaryOnly === "boolean" ? saved.primaryOnly : config.primaryOnly,
+  };
 }
 
 export default class AgentLimits extends View {
@@ -449,9 +462,20 @@ export default class AgentLimits extends View {
       mod: "agent-limits",
       kind: "popup",
       width: 420,
-      height: 500,
+      height: 520,
       props: { detail: true, config: this.config },
     });
+  }
+
+  updatePrefs(patch) {
+    if (checking()) return;
+    const next = { ...readPrefs(this.config), ...patch };
+    setShared(PREFS_KEY, next);
+    const block = findSidebarBlock(layout(), true);
+    if (block?.id) {
+      const px = next.view === "bars" ? 152 : (next.primaryOnly ? 96 : 118);
+      run("layout.resize", { id: block.id, px });
+    }
   }
 
   renderSpinner(id, size, color, bgColor) {
@@ -469,7 +493,7 @@ export default class AgentLimits extends View {
 
   progressBar(fraction, height, t, fullWidth = false) {
     const widthPct = barWidthPercent(fraction);
-    const color = healthColor(quotaHealth(fraction, this.config), t);
+    const color = healthColor(quotaHealth(fraction, this.config), t, "bars");
     const track = fullWidth ? div().w_full().flex_none() : div().flex_1().min_w(0);
     return track
       .h(height)
@@ -479,9 +503,9 @@ export default class AgentLimits extends View {
       .when(widthPct > 0, (el) => el.child(div().h_full().w(`${widthPct}%`).rounded_full().bg(color)));
   }
 
-  renderBucketCompact(bucket, single, t) {
+  renderBucketBar(bucket, single, t) {
     const health = quotaHealth(bucket.remaining, this.config);
-    const pctColor = health === "healthy" ? t.muted : healthColor(health, t);
+    const pctColor = health === "healthy" ? t.muted : healthColor(health, t, "bars");
     return h_flex()
       .flex_1()
       .min_w(0)
@@ -493,7 +517,63 @@ export default class AgentLimits extends View {
       .child(div().w(28).flex_none().text_right().text_size(10.5).text_color(pctColor).child(formatPercent(bucket.remaining)));
   }
 
-  renderSidebarExpanded(t, state, now) {
+  progressRing(fraction, size, t) {
+    const step = ringStep(fraction);
+    const color = healthColor(quotaHealth(fraction, this.config), t, "rings");
+    return svg(`mods/agent-limits/rings/ring-${step}.svg`)
+      .size(size)
+      .flex_none()
+      .text_color(color);
+  }
+
+  renderBucketRingCell(bucket, t) {
+    if (!bucket) {
+      return div().w(50).flex_none();
+    }
+    const health = quotaHealth(bucket.remaining, this.config);
+    const pctColor = health === "healthy" ? t.muted : healthColor(health, t, "rings");
+    return h_flex()
+      .w(50)
+      .flex_none()
+      .items_center()
+      .justify_end()
+      .gap(2)
+      .child(this.progressRing(bucket.remaining, 15, t))
+      .child(
+        div()
+          .w(28)
+          .flex_none()
+          .text_right()
+          .text_size(11)
+          .font_medium()
+          .text_color(pctColor)
+          .child(formatPercent(bucket.remaining)),
+      );
+  }
+
+  slotBuckets(buckets) {
+    let slot5h = buckets.find((b) => b.label === "5h") ?? null;
+    let slot7d = buckets.find((b) => b.label === "7d") ?? null;
+    for (const b of buckets) {
+      if (b === slot5h || b === slot7d) continue;
+      if (!slot5h) slot5h = b;
+      else if (!slot7d) slot7d = b;
+    }
+    return [slot5h, slot7d];
+  }
+
+  rowTooltip(provider, group, entry, now) {
+    const lines = [`${provider.name} · ${group.name}`];
+    for (const b of group.buckets) {
+      lines.push(`${b.label}: ${formatPercent(b.remaining)} — ${formatReset(b.resetsAt, now, b.remaining)}`);
+    }
+    if (entry.status === "stale" && entry.error) {
+      lines.push(`Stale: ${entry.error}`);
+    }
+    return lines.join("\n");
+  }
+
+  renderSidebarBars(t, state, now, prefs) {
     const detected = state.detected;
     const anyRefreshing = detected.some((id) => isEntryRefreshing(state.providers[id], now));
     const anyWarning = detected.some((id) => {
@@ -544,7 +624,7 @@ export default class AgentLimits extends View {
         const provider = PROVIDERS[id];
         const entry = state.providers[id] ?? {};
         const refreshing = isEntryRefreshing(entry, now);
-        const groups = entry.snapshot?.groups ?? [];
+        const groups = selectSidebarGroups(id, entry.snapshot, prefs);
 
         if (groups.length) {
           for (const group of groups) {
@@ -560,6 +640,7 @@ export default class AgentLimits extends View {
                 .flex_none()
                 .cursor_pointer()
                 .hover((s) => s.bg(t.hover))
+                .tooltip(this.rowTooltip(provider, group, entry, now))
                 .on_click(() => this.openDetail())
                 .child(
                   h_flex()
@@ -585,7 +666,6 @@ export default class AgentLimits extends View {
                           .text_size(10)
                           .font_semibold()
                           .text_color(t.working)
-                          .tooltip(entry.error || "Last refresh failed; showing cached limits")
                           .child("!"),
                       ),
                     ),
@@ -594,14 +674,13 @@ export default class AgentLimits extends View {
                   h_flex()
                     .items_center()
                     .gap(8)
-                    .children(group.buckets.map((b) => this.renderBucketCompact(b, single, t))),
+                    .children(group.buckets.map((b) => this.renderBucketBar(b, single, t))),
                 ),
             );
           }
           continue;
         }
 
-        // Cold loading, setup-needed, or cold error row for this provider.
         const isError = entry.status === "error";
         const isSetup = entry.status === "setup";
         const statusText = refreshing && !isSetup && !isError
@@ -702,52 +781,291 @@ export default class AgentLimits extends View {
       );
   }
 
-  renderSidebarCollapsed(t, state, now) {
+  renderSidebarRings(t, state, now, prefs) {
+    const detected = state.detected;
+    const anyRefreshing = detected.some((id) => isEntryRefreshing(state.providers[id], now));
+    const anyWarning = detected.some((id) => {
+      const st = state.providers[id]?.status;
+      return st === "error" || st === "stale";
+    });
+    const hasAnyBuckets = detected.some((id) => (state.providers[id]?.snapshot?.groups?.length ?? 0) > 0);
+
+    const rows = [];
+    if (checking()) {
+      rows.push(
+        h_flex()
+          .px(6)
+          .py(3)
+          .gap(6)
+          .items_center()
+          .text_size(11)
+          .text_color(t.dim)
+          .child("Agent limits preview"),
+      );
+    } else if (!detected.length && !this.detectedReady) {
+      rows.push(
+        h_flex()
+          .px(6)
+          .py(4)
+          .gap(6)
+          .items_center()
+          .text_size(11)
+          .text_color(t.dim)
+          .child(this.renderSpinner("al-spin-detect", 11, t.dim, t.chrome))
+          .child("Detecting agents…"),
+      );
+    } else if (!detected.length) {
+      rows.push(
+        div()
+          .id("al-empty")
+          .px(6)
+          .py(3)
+          .rounded(6)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_click(() => this.openDetail())
+          .text_size(11)
+          .text_color(t.dim)
+          .child("No supported agents found"),
+      );
+    } else {
+      for (const id of detected) {
+        const provider = PROVIDERS[id];
+        const entry = state.providers[id] ?? {};
+        const refreshing = isEntryRefreshing(entry, now);
+        const groups = selectSidebarGroups(id, entry.snapshot, prefs);
+
+        if (groups.length) {
+          for (const group of groups) {
+            const stale = entry.status === "stale";
+            const [slot5h, slot7d] = this.slotBuckets(group.buckets);
+            rows.push(
+              h_flex()
+                .id(`al-row-${group.id}`)
+                .h(21)
+                .px(6)
+                .gap(6)
+                .rounded(6)
+                .flex_none()
+                .items_center()
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover))
+                .tooltip(this.rowTooltip(provider, group, entry, now))
+                .on_click(() => this.openDetail())
+                .child(image(provider.icon).w(12).h(12).flex_none())
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .truncate()
+                    .text_size(11.5)
+                    .font_medium()
+                    .text_color(stale ? t.muted : t.foreground)
+                    .child(group.shortName),
+                )
+                .when(stale, (el) =>
+                  el.child(
+                    div()
+                      .flex_none()
+                      .text_size(10)
+                      .font_semibold()
+                      .text_color(t.working)
+                      .child("!"),
+                  ),
+                )
+                .child(
+                  h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(10)
+                    .child(this.renderBucketRingCell(slot5h, t))
+                    .child(this.renderBucketRingCell(slot7d, t)),
+                ),
+            );
+          }
+          continue;
+        }
+
+        // Cold loading, setup-needed, or cold error row for this provider.
+        const isError = entry.status === "error";
+        const isSetup = entry.status === "setup";
+        const statusText = refreshing && !isSetup && !isError
+          ? "Loading…"
+          : isSetup
+            ? "Setup"
+            : isError
+              ? "Unavailable"
+              : "Waiting…";
+
+        rows.push(
+          h_flex()
+            .id(`al-status-${id}`)
+            .h(21)
+            .px(6)
+            .gap(6)
+            .rounded(6)
+            .flex_none()
+            .items_center()
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .tooltip(entry.setupDetail || entry.error || `${provider.name}: ${statusText}`)
+            .on_click(() => this.openDetail())
+            .child(image(provider.icon).w(12).h(12).flex_none())
+            .child(div().text_size(11.5).font_medium().text_color(t.muted).child(provider.shortName))
+            .child(div().flex_1().min_w(0))
+            .when(refreshing && !isSetup && !isError, (el) =>
+              el.child(this.renderSpinner(`al-spin-status-${id}`, 10, t.dim, t.chrome)),
+            )
+            .child(
+              div()
+                .truncate()
+                .text_size(10.5)
+                .text_color(isError ? t.working : t.dim)
+                .child(statusText),
+            ),
+        );
+      }
+    }
+
+    return v_flex()
+      .size_full()
+      .min_h(0)
+      .bg(t.chrome)
+      .border_t(1)
+      .border_color(t.border)
+      .text_size(12)
+      .child(
+        h_flex()
+          .h(22)
+          .px(14)
+          .pt(4)
+          .pb(1)
+          .flex_none()
+          .items_center()
+          .gap(6)
+          .child(
+            h_flex()
+              .flex_1()
+              .min_w(0)
+              .items_center()
+              .gap(4)
+              .child(
+                h_flex()
+                  .id("al-title")
+                  .gap(5)
+                  .items_center()
+                  .cursor_pointer()
+                  .on_click(() => this.openDetail())
+                  .child(div().text_size(10.5).font_medium().text_color(t.dim).child("Limits"))
+                  .when(anyWarning, (el) => el.child(div().size(5).rounded_full().bg(t.working))),
+              )
+              .child(
+                div()
+                  .id("al-refresh")
+                  .size(16)
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .rounded(4)
+                  .cursor_pointer()
+                  .text_color(t.dim)
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .tooltip(anyRefreshing ? "Refreshing limits…" : "Refresh limits")
+                  .on_click((_e, cx) => {
+                    cx.stop_propagation();
+                    this.triggerRefresh("all", cx);
+                  })
+                  .child(
+                    anyRefreshing
+                      ? this.renderSpinner("al-spin-header", 10, t.muted, t.chrome)
+                      : svg("mods/agent-limits/refresh.svg").size(10).flex_none(),
+                  ),
+              ),
+          )
+          .when(hasAnyBuckets, (el) =>
+            el.child(
+              h_flex()
+                .flex_none()
+                .items_center()
+                .gap(10)
+                .child(div().w(50).text_right().pr(2).text_size(10).text_color(t.dim).child("5h"))
+                .child(div().w(50).text_right().pr(2).text_size(10).text_color(t.dim).child("7d")),
+            ),
+          ),
+      )
+      .child(
+        v_flex()
+          .id("al-body")
+          .flex_1()
+          .min_h(0)
+          .px(8)
+          .pt(1)
+          .pb(5)
+          .gap(1)
+          .overflow_y_scrollbar()
+          .children(rows),
+      );
+  }
+
+  renderSidebarExpanded(t, state, now, prefs) {
+    if (prefs.view === "bars") {
+      return this.renderSidebarBars(t, state, now, prefs);
+    }
+    return this.renderSidebarRings(t, state, now, prefs);
+  }
+
+  renderSidebarCollapsed(t, state, now, prefs) {
     const detected = state.detected;
     const summaryLines = [];
     const items = [];
+    const isBars = prefs.view === "bars";
 
     for (const id of detected) {
       const provider = PROVIDERS[id];
       const entry = state.providers[id] ?? {};
       const refreshing = isEntryRefreshing(entry, now);
-      const worst = worstFraction(entry.snapshot);
-      let label = "–";
-      let color = t.dim;
+      const groups = selectSidebarGroups(id, entry.snapshot, prefs);
+      const worst = worstFraction(entry.snapshot, groups);
 
+      let indicator;
       if (worst !== null) {
-        const health = quotaHealth(worst, this.config);
-        label = formatPercent(worst);
-        color = health === "healthy" ? t.muted : healthColor(health, t);
-        const parts = (entry.snapshot?.groups ?? []).map((g) => {
+        if (isBars) {
+          const health = quotaHealth(worst, this.config);
+          const color = health === "healthy" ? t.muted : healthColor(health, t, "bars");
+          indicator = div().text_size(10.5).font_medium().text_color(color).child(formatPercent(worst));
+        } else {
+          indicator = this.progressRing(worst, 14, t);
+        }
+        const parts = groups.map((g) => {
           const bStr = g.buckets.map((b) => `${b.label} ${formatPercent(b.remaining)}`).join(", ");
           return `${g.shortName}: ${bStr}`;
         });
         summaryLines.push(`${provider.name} — ${parts.join(" · ")}`);
       } else if (refreshing) {
-        label = "…";
+        indicator = isBars
+          ? div().text_size(10.5).text_color(t.dim).child("…")
+          : this.renderSpinner(`al-rail-spin-${id}`, 12, t.dim, t.chrome);
         summaryLines.push(`${provider.name} — Refreshing…`);
       } else if (entry.status === "error") {
-        label = "!";
-        color = t.working;
+        indicator = div().text_size(10.5).font_semibold().text_color(t.working).child("!");
         summaryLines.push(`${provider.name} — ${entry.error || "Unavailable"}`);
-      } else if (entry.status === "setup") {
-        label = "–";
+      } else {
+        indicator = div().text_size(10.5).text_color(t.dim).child("–");
         summaryLines.push(`${provider.name} — ${entry.setupMessage || "Setup needed"}`);
       }
 
       items.push(
         h_flex()
           .id(`al-rail-${id}`)
-          .h(22)
+          .h(isBars ? 22 : 20)
           .px(4)
           .gap(4)
           .rounded(6)
           .items_center()
           .justify_center()
           .hover((s) => s.bg(t.hover))
-          .child(image(provider.icon).w(13).h(13).flex_none())
-          .child(div().text_size(10.5).font_medium().text_color(color).child(label)),
+          .child(image(provider.icon).w(isBars ? 13 : 12).h(isBars ? 13 : 12).flex_none())
+          .child(indicator),
       );
     }
 
@@ -761,9 +1079,9 @@ export default class AgentLimits extends View {
       .bg(t.chrome)
       .border_t(1)
       .border_color(t.border)
-      .py(6)
+      .py(4)
       .px(4)
-      .gap(4)
+      .gap(isBars ? 4 : 2)
       .items_center()
       .justify_center()
       .cursor_pointer()
@@ -772,9 +1090,36 @@ export default class AgentLimits extends View {
       .children(items);
   }
 
-  renderDetail(t, state, now) {
+  renderSegmented(idPrefix, options, activeValue, onSelect, t) {
+    return h_flex()
+      .p(2)
+      .gap(2)
+      .rounded(6)
+      .bg(t.raised)
+      .items_center()
+      .children(
+        options.map((opt) => {
+          const active = opt.value === activeValue;
+          return div()
+            .id(`${idPrefix}-${opt.key}`)
+            .px(8)
+            .py(2)
+            .rounded(4)
+            .cursor_pointer()
+            .text_size(11)
+            .font_medium()
+            .when(active, (el) => el.bg(t.surface).text_color(t.foreground))
+            .when(!active, (el) => el.text_color(t.dim).hover((s) => s.text_color(t.foreground)))
+            .on_click(() => onSelect(opt.value))
+            .child(opt.label);
+        }),
+      );
+  }
+
+  renderDetail(t, state, now, prefs) {
     const detected = state.detected;
     const anyRefreshing = detected.some((id) => isEntryRefreshing(state.providers[id], now));
+    const isBars = prefs.view === "bars";
 
     const cards = detected.map((id) => {
       const provider = PROVIDERS[id];
@@ -890,18 +1235,36 @@ export default class AgentLimits extends View {
                 .children(
                   group.buckets.map((bucket) => {
                     const health = quotaHealth(bucket.remaining, this.config);
-                    const pctColor = health === "healthy" ? t.foreground : healthColor(health, t);
-                    return v_flex()
-                      .gap(3)
+                    const pctColor = health === "healthy"
+                      ? t.foreground
+                      : healthColor(health, t, isBars ? "bars" : "rings");
+                    if (isBars) {
+                      return v_flex()
+                        .gap(3)
+                        .child(
+                          h_flex()
+                            .items_center()
+                            .gap(8)
+                            .child(div().text_size(11.5).text_color(t.muted).child(bucket.fullLabel))
+                            .child(div().flex_1().min_w(0).truncate().text_right().text_size(10.5).text_color(t.dim).child(formatReset(bucket.resetsAt, now, bucket.remaining)))
+                            .child(div().w(34).flex_none().text_right().text_size(11.5).font_semibold().text_color(pctColor).child(formatPercent(bucket.remaining))),
+                        )
+                        .child(this.progressBar(bucket.remaining, 5, t, true));
+                    }
+                    return h_flex()
+                      .items_center()
+                      .gap(10)
+                      .py(2)
+                      .child(this.progressRing(bucket.remaining, 22, t))
                       .child(
-                        h_flex()
-                          .items_center()
-                          .gap(8)
+                        v_flex()
+                          .flex_1()
+                          .min_w(0)
+                          .gap(1)
                           .child(div().text_size(11.5).text_color(t.muted).child(bucket.fullLabel))
-                          .child(div().flex_1().min_w(0).truncate().text_right().text_size(10.5).text_color(t.dim).child(formatReset(bucket.resetsAt, now, bucket.remaining)))
-                          .child(div().w(34).flex_none().text_right().text_size(11.5).font_semibold().text_color(pctColor).child(formatPercent(bucket.remaining))),
+                          .child(div().truncate().text_size(10.5).text_color(t.dim).child(formatReset(bucket.resetsAt, now, bucket.remaining))),
                       )
-                      .child(this.progressBar(bucket.remaining, 5, t, true));
+                      .child(div().w(38).flex_none().text_right().text_size(12).font_semibold().text_color(pctColor).child(formatPercent(bucket.remaining)));
                   }),
                 ),
             ),
@@ -953,6 +1316,56 @@ export default class AgentLimits extends View {
                 if (props()?.overlay) closeOverlay(props().overlay);
               })
               .child(svg("mods/workspace-chrome/x.svg").size(14)),
+          ),
+      )
+      .child(
+        h_flex()
+          .id("al-prefs")
+          .flex_none()
+          .px(10)
+          .py(6)
+          .rounded(8)
+          .bg(t.surface)
+          .border(1)
+          .border_color(t.border)
+          .items_center()
+          .justify_between()
+          .gap(8)
+          .child(
+            h_flex()
+              .items_center()
+              .gap(6)
+              .child(div().text_size(11).text_color(t.dim).child("View"))
+              .child(
+                this.renderSegmented(
+                  "al-view",
+                  [
+                    { key: "bars", value: "bars", label: "Bars" },
+                    { key: "rings", value: "rings", label: "Rings" },
+                  ],
+                  prefs.view,
+                  (view) => this.updatePrefs({ view }),
+                  t,
+                ),
+              ),
+          )
+          .child(
+            h_flex()
+              .items_center()
+              .gap(6)
+              .child(div().text_size(11).text_color(t.dim).child("Sidebar"))
+              .child(
+                this.renderSegmented(
+                  "al-groups",
+                  [
+                    { key: "all", value: false, label: "All" },
+                    { key: "primary", value: true, label: "Primary" },
+                  ],
+                  prefs.primaryOnly,
+                  (primaryOnly) => this.updatePrefs({ primaryOnly }),
+                  t,
+                ),
+              ),
           ),
       )
       .child(
@@ -1043,12 +1456,14 @@ export default class AgentLimits extends View {
       this.watchAgentTurns(cx, state.detected);
     }
 
+    const prefs = readPrefs(this.config);
+
     if (this.isOverlay) {
-      return this.renderDetail(t, state, now);
+      return this.renderDetail(t, state, now, prefs);
     }
     if (isNarrowSidebar()) {
-      return this.renderSidebarCollapsed(t, state, now);
+      return this.renderSidebarCollapsed(t, state, now, prefs);
     }
-    return this.renderSidebarExpanded(t, state, now);
+    return this.renderSidebarExpanded(t, state, now, prefs);
   }
 }
