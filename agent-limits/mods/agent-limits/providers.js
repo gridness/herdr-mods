@@ -39,6 +39,7 @@ export function resolveConfig(rawProps) {
   const criticalThreshold = Number.isFinite(Number(p.criticalThreshold))
     ? Math.max(0, Math.min(lowThreshold, Number(p.criticalThreshold)))
     : 10;
+  const refreshHz = Number(p.refreshHz) === 120 ? 120 : 60;
 
   const defaultClaudeSnapshot = `${appHome()}/data/agent-limits/claude-limits.json`;
   const rawClaudePath = typeof p.claudeSnapshotPath === "string" && p.claudeSnapshotPath.trim()
@@ -51,6 +52,7 @@ export function resolveConfig(rawProps) {
     pollMs: pollMinutes * 60 * 1000,
     lowThreshold,
     criticalThreshold,
+    refreshHz,
     agyPath: cleanExecutable(p.agyPath),
     codexPath: cleanExecutable(p.codexPath),
     claudePath: cleanExecutable(p.claudePath),

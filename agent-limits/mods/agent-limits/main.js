@@ -45,13 +45,55 @@ function findNode(node, id) {
   return null;
 }
 
-function hasSidebarBlock(node) {
-  if (!node || typeof node !== "object") return false;
-  if (node.type === "block" && node.content?.mod === "agent-limits" && !node.hidden) return true;
-  for (const child of node.children ?? []) {
-    if (hasSidebarBlock(child)) return true;
+function findSidebarBlock(node, includeHidden = false) {
+  if (!node || typeof node !== "object") return null;
+  if (node.type === "block" && node.content?.mod === "agent-limits" && (includeHidden || !node.hidden)) {
+    return node;
   }
-  return false;
+  for (const child of node.children ?? []) {
+    const found = findSidebarBlock(child, includeHidden);
+    if (found) return found;
+  }
+  return null;
+}
+
+function hasSidebarBlock(node) {
+  return Boolean(findSidebarBlock(node, false));
+}
+
+function hexLuminance(color) {
+  if (typeof color !== "string") return null;
+  const hex = color.trim().replace(/^#/, "");
+  let r;
+  let g;
+  let b;
+  if (hex.length === 3 || hex.length === 4) {
+    r = parseInt(hex[0] + hex[0], 16);
+    g = parseInt(hex[1] + hex[1], 16);
+    b = parseInt(hex[2] + hex[2], 16);
+  } else if (hex.length === 6 || hex.length === 8) {
+    r = parseInt(hex.slice(0, 2), 16);
+    g = parseInt(hex.slice(2, 4), 16);
+    b = parseInt(hex.slice(4, 6), 16);
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return null;
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+}
+
+function spinnerToneAndOpacity(fgColor, bgColor) {
+  const fg = hexLuminance(fgColor);
+  const bg = hexLuminance(bgColor);
+  if (fg === null || bg === null) {
+    return { tone: "white", opacity: 0.6 };
+  }
+  if (fg >= bg) {
+    const opacity = Math.max(0.25, Math.min(1, (fg - bg) / Math.max(0.05, 1 - bg)));
+    return { tone: "white", opacity };
+  }
+  const opacity = Math.max(0.25, Math.min(1, (bg - fg) / Math.max(0.05, bg)));
+  return { tone: "black", opacity };
 }
 
 const isNarrowSidebar = () => (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
@@ -82,7 +124,10 @@ export default class AgentLimits extends View {
   init(_props, cx) {
     const p = props() ?? {};
     this.isOverlay = Boolean(p.detail || p.overlay);
-    this.config = resolveConfig(p.config ?? p);
+    const sidebarProps = this.isOverlay && !p.config
+      ? (findSidebarBlock(layout(), true)?.content?.props ?? null)
+      : null;
+    this.config = resolveConfig(p.config ?? (sidebarProps ? { ...sidebarProps, ...p } : p));
     this.hostId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.inFlight = new Set();
     this.debounceTokens = {};
@@ -409,6 +454,19 @@ export default class AgentLimits extends View {
     });
   }
 
+  renderSpinner(id, size, color, bgColor) {
+    if (window()?.active === false) {
+      return svg("mods/workspace-chrome/spinner.svg").size(size).flex_none().text_color(color).spin(900);
+    }
+    const { tone, opacity } = spinnerToneAndOpacity(color, bgColor);
+    const hz = this.config.refreshHz === 120 ? 120 : 60;
+    return image(`mods/agent-limits/spinner-${tone}-${hz}.webp`)
+      .id(id)
+      .size(size)
+      .flex_none()
+      .opacity(opacity);
+  }
+
   progressBar(fraction, height, t, fullWidth = false) {
     const widthPct = barWidthPercent(fraction);
     const color = healthColor(quotaHealth(fraction, this.config), t);
@@ -464,7 +522,7 @@ export default class AgentLimits extends View {
           .items_center()
           .text_size(11.5)
           .text_color(t.dim)
-          .child(svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.dim).spin(900))
+          .child(this.renderSpinner("al-spin-detect", 11, t.dim, t.chrome))
           .child("Detecting agents…"),
       );
     } else if (!detected.length) {
@@ -569,7 +627,7 @@ export default class AgentLimits extends View {
             .child(div().text_size(11.5).font_medium().text_color(t.muted).child(provider.shortName))
             .child(div().flex_1().min_w(0))
             .when(refreshing && !isSetup && !isError, (el) =>
-              el.child(svg("mods/workspace-chrome/spinner.svg").size(10).flex_none().text_color(t.dim).spin(900)),
+              el.child(this.renderSpinner(`al-spin-status-${id}`, 10, t.dim, t.chrome)),
             )
             .child(
               div()
@@ -626,7 +684,7 @@ export default class AgentLimits extends View {
               })
               .child(
                 anyRefreshing
-                  ? svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.muted).spin(900)
+                  ? this.renderSpinner("al-spin-header", 11, t.muted, t.chrome)
                   : svg("mods/agent-limits/refresh.svg").size(11).flex_none(),
               ),
           ),
@@ -773,7 +831,7 @@ export default class AgentLimits extends View {
                 })
                 .child(
                   refreshing
-                    ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.muted).spin(900)
+                    ? this.renderSpinner(`al-spin-card-${id}`, 12, t.muted, t.surface)
                     : svg("mods/agent-limits/refresh.svg").size(12).flex_none(),
                 ),
             ),
@@ -810,7 +868,7 @@ export default class AgentLimits extends View {
               .text_size(12)
               .text_color(t.dim)
               .when(refreshing, (inner) =>
-                inner.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.dim).spin(900)),
+                inner.child(this.renderSpinner(`al-spin-fetching-${id}`, 12, t.dim, t.surface)),
               )
               .child(refreshing ? `Fetching ${provider.name} limits…` : "No snapshot yet."),
           ),
@@ -951,7 +1009,7 @@ export default class AgentLimits extends View {
               .on_click((_e, cx) => this.triggerRefresh("all", cx))
               .child(
                 anyRefreshing
-                  ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.muted).spin(900)
+                  ? this.renderSpinner("al-spin-all", 12, t.muted, t.surface)
                   : svg("mods/agent-limits/refresh.svg").size(12).flex_none().text_color(t.muted),
               )
               .child(anyRefreshing ? "Refreshing…" : "Refresh all"),

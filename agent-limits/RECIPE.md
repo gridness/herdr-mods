@@ -6,7 +6,7 @@ Track remaining usage quotas for installed coding agent CLIs right above the **S
 
 ## What you see
 
-- **Expanded sidebar (`>= 160 px` wide, default `152 px` block height):** Sits directly above `sidebar-footer` on `t.chrome` with a `1 px` `t.border` top divider. A `26 px` header shows **Limits** on the left (with a `5 px` `t.working` dot if any provider is stale or errored) and a `refresh.svg` button on the right (spinning `workspace-chrome/spinner.svg` while refreshing). Below it, each detected **Provider**'s **Model Groups** render as clickable rows with the `12 px` provider icon (`icons/antigravity.svg`, `icons/codex.svg`, `icons/claude.svg`), a short group label (`Gemini`, `Claude / GPT`, `Codex`, `Claude`, falling back to raw names), and `4 px` rounded progress bars with right-aligned percentages. Two-bucket groups place `5h` and `7d` side by side; single-bucket groups (such as Codex `prolite`'s weekly window) span the full row width. Rows scroll vertically if more than 3 appear.
+- **Expanded sidebar (`>= 160 px` wide, default `152 px` block height):** Sits directly above `sidebar-footer` on `t.chrome` with a `1 px` `t.border` top divider. A `26 px` header shows **Limits** on the left (with a `5 px` `t.working` dot if any provider is stale or errored) and a `refresh.svg` button on the right (animated 60 Hz or 120 Hz WebP ring while refreshing in the active window, falling back to `workspace-chrome/spinner.svg` when unfocused). Below it, each detected **Provider**'s **Model Groups** render as clickable rows with the `12 px` provider icon (`icons/antigravity.svg`, `icons/codex.svg`, `icons/claude.svg`), a short group label (`Gemini`, `Claude / GPT`, `Codex`, `Claude`, falling back to raw names), and `4 px` rounded progress bars with right-aligned percentages. Two-bucket groups place `5h` and `7d` side by side; single-bucket groups (such as Codex `prolite`'s weekly window) span the full row width. Rows scroll vertically if more than 3 appear.
 - **Collapsed sidebar rail (`< 160 px` wide):** Stacks one `22 px` centered row per installed provider showing its `13 px` icon and its lowest remaining percentage, tinted by **Quota Health**, with a combined multi-provider hover tooltip.
 - **Quota Health colors & percentages:** Healthy (`> 30%`) fills with `t.muted`, Low (`11–30%`) with `t.working`, and Critical (`<= 10%`) with `t.blocked`. Strictly positive sub-1% values clamp to `<1%` and values below `100%` that round up clamp to `99%`, so only exact `0` reads `0%` and only exact `1` reads `100%`.
 - **Detail overlay (`420 × 500 px` popup on sidebar click, `440 × 520 px` dialog from Command Palette):** Stacked `t.surface` cards per detected provider showing provider icon, name, optional plan badge (e.g. `prolite`), `Updated Xm ago`, per-provider refresh button, full model group names and descriptions, full-width `5 px` bars, live reset countdowns (`Resets in 2h 25m`, `Full — window starts on use` for untouched epoch-zero windows, `Resetting soon` past due), provider extras when present (e.g. Codex free reset credits), and a footer with polling cadence and **Refresh all**.
@@ -18,6 +18,7 @@ Track remaining usage quotas for installed coding agent CLIs right above the **S
 - **Visibility-aware polling:** Polls pollable providers (`agy`, `codex`) every 5 minutes while `window()?.visible` is true, pauses while hidden, and refreshes stale providers on return.
 - **Agent-matched turn triggers:** Watches live `terminals()` snapshots. When an `antigravity` or `codex` terminal leaves `working` (or advances `turn` into `done`/`blocked`), schedules a `15 s` debounced refresh for that provider only, bounded by a `60 s` automatic cooldown.
 - **Claude Code reactive bridge:** Watches the directory containing `~/.config/herdr-app/data/agent-limits/claude-limits.json` via `watchFolder()` and refreshes immediately whenever Claude Code's `statusLine` script writes an updated snapshot.
+- **High-refresh loading & refresh spinners:** Every refresh and loading spinner (sidebar header, sidebar loading rows, detail card refresh buttons, detail loading row, and **Refresh all**) renders a native animated WebP ring (`36 × 36 px` lossless, `900 ms` per turn) at `60` fps by default (`54` frames) or `120` fps when `props.refreshHz` is `120` (`108` frames), selecting the white or black WebP variant with theme-derived `.opacity(...)` to match `t.muted` / `t.dim` over `t.chrome` / `t.surface`. When `window()?.active === false`, spinners fall back to Herdr's stock `workspace-chrome/spinner.svg` (`.spin(900)`). Detail overlays opened from the Command Palette inherit the sidebar block's `props` (including `refreshHz`) when present.
 - **Passive only:** Never sends Herdr `notify()` toasts.
 
 ## Built from
@@ -45,6 +46,7 @@ Optional layout `props` overrides:
     "pollMinutes": 5,
     "lowThreshold": 30,
     "criticalThreshold": 10,
+    "refreshHz": 60,
     "agyPath": "agy",
     "codexPath": "codex",
     "claudePath": "claude",
@@ -73,7 +75,7 @@ If you already run a custom Claude Code statusline script, append it as argument
 ### Herdr APIs & files
 
 - Uses `exec`, `knownAgents`, `readTextFile`, `watchFolder`, `terminals`, `layout`, `window`, `theme`, `props`, `shared`, `setShared`, `openOverlay`, `closeOverlay`, `checking`, `appHome`, and `home` from `"herdr"`, plus `fs/promises` and `path`.
-- Ships `mod.json` (with the `Agent limits` Command Palette entry), `main.js`, `providers.js`, `refresh.svg`, `codex-limits.py`, and `claude-statusline.sh`. Uses Herdr's shipped `icons/antigravity.svg`, `icons/codex.svg`, `icons/claude.svg`, `mods/workspace-chrome/spinner.svg`, and `mods/workspace-chrome/x.svg`.
+- Ships `mod.json` (with the `Agent limits` Command Palette entry), `main.js`, `providers.js`, `refresh.svg`, `spinner-white-60.webp`, `spinner-white-120.webp`, `spinner-black-60.webp`, `spinner-black-120.webp`, `codex-limits.py`, and `claude-statusline.sh`. Uses Herdr's shipped `icons/antigravity.svg`, `icons/codex.svg`, `icons/claude.svg`, `mods/workspace-chrome/spinner.svg` (unfocused fallback), and `mods/workspace-chrome/x.svg`.
 
 ## Watch out
 
@@ -81,6 +83,7 @@ If you already run a custom Claude Code statusline script, append it as argument
 - Codex's `codex-limits.py` helper requires `python3` and a `codex` CLI supporting `codex app-server --stdio` and `account/rateLimits/read`.
 - Claude Code does not expose a non-interactive usage CLI command; it only updates after you configure `statusLine` (or `props.claudeSnapshotPath`) and run a Pro/Max Claude Code turn.
 - A fixed sidebar `size.px` of `152` fits 3 model-group rows cleanly above `Settings`; if 4+ rows are active (for example with all three providers enabled), the block scrolls vertically unless you increase `size.px` in your layout JSON.
+- Like `agent-spinner`, spinner playback depends on the display and Herdr's rendering performance: setting `"refreshHz": 120` runs slower on a 60 Hz display, and higher refresh rates can use more power while refreshing.
 
 ## Done when
 
