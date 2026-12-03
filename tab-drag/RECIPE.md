@@ -6,8 +6,8 @@ Drag tabs out of Herdr's tab bar and drop them onto another space in the Spaces 
 
 ## What you see
 
-- **Tab bar (`role: "tabs"`, default):** Matches Herdr's shipped `tabs` bar (`29 px` pill tabs on `t.chrome`, active pill on `t.raised` with `t.border`, program icons, agent status indicators, close button on the active tab, `+` menu, Files/Changes panel toggles, and window buttons where needed). While dragging a tab, its source pill dims to `opacity 0.45` with a `1 px` `t.accent` border, and an elevated floating ghost pill (`role: "ghost"`) follows the cursor with the tab's icon, title, status indicator, and a live `→ <target>` destination badge when hovering a valid **Drop Target**. Dragging horizontally inside the tab bar paints a `2 px` `t.accent` vertical insertion line on the target edge of the hovered tab.
-- **Spaces sidebar (`role: "spaces"`):** Matches Herdr's shipped `spaces` sidebar (colored avatars, worktree nesting, git branch/ahead/behind tail, machine headers, and compact `< 160 px` rail). Once a dragged tab leaves the tab bar:
+- **Tab bar (`role: "tabs"`, default):** Matches Herdr 0.1.19's shipped `sheet-tabs` bar (`35 px` tabs in a `46 px` strip, where the active tab joins the rounded terminal sheet with concave `foot-left`/`foot-right` curves and follows full-screen `program_background` colors, plus zoom icon, agent status indicators, close button on the active tab, `+` menu, responsive Files/Changes panel toggles, sidebar restore button when hidden, and window buttons where needed). While dragging a tab, its source tab dims to `opacity 0.45` with a `1 px` `t.accent` border, and an elevated floating ghost pill (`role: "ghost"`) follows the cursor with the tab's icon, title, status indicator, and a live `→ <target>` destination badge when hovering a valid **Drop Target**. Dragging horizontally inside the tab bar paints a `2 px` `t.accent` vertical insertion line on the target edge of the hovered tab.
+- **Spaces sidebar (`role: "spaces"`):** Matches Herdr 0.1.19's shipped `sheet-side` Spaces sidebar (macOS **Search or run** row, `space_marks` color dots or colored letter badges, worktree nesting, git branch/ahead/behind tail, machine headers, right-click `sheet-side` space menu, and compact `< 160 px` rail). Once a dragged tab leaves the tab bar:
   - The sidebar header switches from `Spaces` to `Move "<tab>"` in `t.accent`.
   - Valid **Drop Targets** (other spaces on the same machine) highlight on hover with a `1 px` `t.accent` border and translucent `t.accent` fill (`#rrggbb24`).
   - Invalid spaces (the tab's current space and spaces on other machines) dim to `opacity 0.45`.
@@ -34,7 +34,7 @@ Duplicate a shipped layout (such as `main`) before editing. In `~/.config/herdr-
 {
   "id": "tabs",
   "type": "block",
-  "size": { "px": 42 },
+  "size": { "px": 46 },
   "window_drag": true,
   "content": { "mod": "tab-drag" }
 }
@@ -77,9 +77,9 @@ If your layout uses a custom Spaces sidebar mod (such as `spaces-tree`), keep yo
 
 ### Files & Herdr APIs
 
-- Ships `mod.json`, `main.js` (role router), `tabs.js` (adapted from Herdr App 0.1.18 `tabs`), `spaces.js` (adapted from Herdr App 0.1.18 `spaces`), `ghost.js` (cursor-following drag preview pill), `protocol.js` (**Drag Protocol** + transfer runner), and `transfer.py` (zero-dependency Python 3 JSON-RPC client for `hc connect`).
-- Uses `spaces`, `machines`, `panes`, `focused`, `run`, `openOverlay`, `exec`, `hc`, `notify`, `theme`, `shared`, `setShared`, `watchFolder`, `window`, `layout`, `settings`, `props`, `appHome`, and `checking` from `"herdr"`, plus `on_window_mouse_move`, `on_window_mouse_up`, `on_hover`, `on_mouse_move`, `on_key_down`, and `ScrollHandle` from `gpui-kit` / `gpui-base`.
-- Uses Herdr's shipped icons under `mods/workspace-chrome/`, `mods/pane/`, `mods/files/`, `mods/changes/`, and `mods/tabs/`.
+- Ships `mod.json`, `main.js` (role router), `tabs.js` (adapted from Herdr App 0.1.19 `sheet-tabs`), `spaces.js` (adapted from Herdr App 0.1.19 `sheet-side` Spaces), `sidebar.js` (adapted from Herdr App 0.1.19 `sheet-tabs`/`sheet-side` sidebar helpers), `ghost.js` (cursor-following drag preview pill), `protocol.js` (**Drag Protocol** + transfer runner), and `transfer.py` (zero-dependency Python 3 JSON-RPC client for `hc connect`).
+- Uses `spaces`, `machines`, `panes`, `focused`, `keys`, `run`, `openOverlay`, `closeOverlay`, `exec`, `hc`, `notify`, `theme`, `shared`, `setShared`, `watchFolder`, `window`, `layout`, `layoutOptions`, `settings`, `props`, `appHome`, and `checking` from `"herdr"`, plus `Button`, `Scrollbar`, `ScrollHandle`, `on_window_mouse_move`, `on_window_mouse_up`, `on_hover`, `on_mouse_move`, and `on_key_down` from `gpui-kit` / `gpui-base`.
+- Uses Herdr's shipped assets under `mods/sheet-tabs/`, `mods/workspace-chrome/`, `mods/pane/`, `mods/files/`, `mods/changes/`, `mods/tabs/`, and `frame/welcome/herdr.png`, and opens the shipped `sheet-side` space context menu.
 
 ## Watch out
 

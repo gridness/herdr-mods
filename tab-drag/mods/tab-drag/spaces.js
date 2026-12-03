@@ -1,10 +1,30 @@
-// Adapted from the Herdr App v0.1.18 Spaces mod under Apache-2.0.
-// Adds Drop Target support for cross-space Tab Transfers (expanded rows,
-// collapsed rail tiles, auto-unfolding folded machine groups, and + New space).
+// Adapted from the Herdr App v0.1.19 sheet-side Spaces mod under Apache-2.0.
+// Preserves the 0.1.19 macOS "Search or run" row, space_marks (color dots or
+// letter badges), worktree nesting, machine grouping/folding, and space context
+// menu while adding Drop Target support for cross-space Tab Transfers (expanded
+// rows, collapsed rail tiles, auto-unfolding folded machine groups, and + New space).
 
-import { div, svg } from "gpui-kit";
+import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, checking } from "herdr";
+import {
+  spaces,
+  machines,
+  panes,
+  keys,
+  run,
+  openOverlay,
+  exec,
+  hc,
+  theme,
+  shared,
+  setShared,
+  watchFolder,
+  window,
+  layout,
+  layoutOptions,
+  checking,
+} from "herdr";
+import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode } from "./sidebar.js";
 import {
   MACHINE_UNFOLD_MS,
   getActiveDrag,
@@ -14,27 +34,30 @@ import {
   canDropNewSpace,
 } from "./protocol.js";
 
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
-}
-
-const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
-
 function place(s, ps) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
 
-const rowHeight = ({ tree }) => (tree ? 28 : 30);
+function spaceLocations(sp, ps) {
+  const spaceByTab = new Map();
+  const cwdBySpace = new Map();
+  for (const s of sp) for (const tab of s.tabs ?? []) spaceByTab.set(tab.id, s.id);
+  for (const pane of ps) {
+    const id = spaceByTab.get(pane.tab);
+    if (id && pane.cwd && !cwdBySpace.has(id)) cwdBySpace.set(id, pane.cwd);
+  }
+  const locations = sp.map((s) => {
+    const machine = s.machine ?? null;
+    const cwd = cwdBySpace.get(s.id) ?? s.folder;
+    return { machine, cwd, key: JSON.stringify([machine, cwd]) };
+  });
+  return { spaceByTab, locations };
+}
+
 const RAIL_CELL = 32;
 const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
-const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 const repoName = (common) => {
   if (common.endsWith("/.git")) return base(common.slice(0, -5));
@@ -51,12 +74,44 @@ async function both(a, b) {
   return done.map((d) => d.value);
 }
 
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
-const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
+const PALETTE = [
+  ["ansi6", "Cyan"],
+  ["ansi3", "Yellow"],
+  ["ansi4", "Blue"],
+  ["ansi5", "Magenta"],
+  ["ansi2", "Green"],
+  ["ansi1", "Red"],
+];
+const DEFAULT_COLOR = PALETTE[0][0];
+const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84" };
+const lettersOn = () => layoutOptions().space_marks === "letter";
 
-function spaceAvatar(name) {
-  return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
-}
+const colorFill = (t, color) =>
+  typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color) ? color : t[color ?? DEFAULT_COLOR] ?? t[DEFAULT_COLOR];
+const markFill = (t, color) => (lettersOn() && STRONG[color ?? DEFAULT_COLOR]) || colorFill(t, color);
+
+const luminance = (hex) => {
+  const [r, g, b] = [1, 3, 5]
+    .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+
+const EMOJI =
+  /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
+
+const letterMark = (name, fill, size, text) =>
+  h_flex()
+    .size(size)
+    .flex_none()
+    .rounded(5)
+    .bg(fill)
+    .items_center()
+    .justify_center()
+    .text_size(text)
+    .font_bold()
+    .text_color(/^#[0-9a-f]{6}$/i.test(fill) && !Object.values(STRONG).includes(fill) && luminance(fill) > 0.18 ? "#1b1b1b" : "#ffffff")
+    .child(EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?"));
 
 function withAlpha(color, alphaHex) {
   if (typeof color !== "string") return "#5b8def24";
@@ -65,16 +120,81 @@ function withAlpha(color, alphaHex) {
   return color;
 }
 
-export function glyph(status) {
+function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
 }
 
-export function tone(t, status) {
+function tone(t, status) {
   return t[status] ?? t.unknown;
+}
+
+function icon(name, size) {
+  return svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
+}
+
+function formatShortcut(keyText, mac) {
+  const labels = mac
+    ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
+    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
+  const modifier = new Map([
+    ["ctrl", "control"],
+    ["alt", "alt"],
+    ["shift", "shift"],
+    ["fn", "function"],
+    ["cmd", "platform"],
+    ["super", "platform"],
+    ["win", "platform"],
+    ["secondary", mac ? "platform" : "control"],
+  ]);
+  const keyLabels = new Map([...Object.entries(labels), ["escape", "Esc"], ["pageup", "Page Up"], ["pagedown", "Page Down"]]);
+  const lowerAscii = (text) => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
+  return (keyText ?? "")
+    .split(/\p{White_Space}+/u)
+    .filter(Boolean)
+    .map((stroke) => {
+      const parts = stroke.split("-");
+      const held = new Set();
+      let key;
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        const lower = lowerAscii(part);
+        const mod = modifier.get(lower);
+        if (mod) {
+          held.add(mod);
+        } else if (i === parts.length - 1) {
+          if (/^[A-Z]$/.test(part)) held.add("shift");
+          key = lower;
+        } else if (parts[i + 1] === "" && stroke.endsWith("-")) {
+          key = "-";
+          break;
+        } else if (parts[i + 1].length > 1 && parts[i + 1].startsWith(">")) {
+          key = part;
+          i++;
+        } else {
+          return stroke;
+        }
+      }
+      if (key === undefined) {
+        key = ["shift", "control", "alt", "platform", "function"].find((mod) => held.has(mod));
+        if (key === undefined) return stroke;
+        held.delete(key);
+      }
+      const first = [...key][0] ?? "";
+      const label = keyLabels.get(key) ?? first.toUpperCase() + key.slice(first.length);
+      return [...Object.keys(labels).filter((mod) => held.has(mod)).map((mod) => labels[mod]), label].join(mac ? "" : " ");
+    })
+    .join(", ");
+}
+
+async function coreMachines() {
+  const result = await hc(["machine", "ls", "--json"]);
+  return result.code === 0 ? (JSON.parse(result.stdout).machines ?? []).filter((m) => !m.temporary) : null;
 }
 
 export default class SpacesView {
   init(_props, cx) {
+    this.persist = !checking();
     this.git = {};
     this.checked = {};
     this.unsure = new Set();
@@ -92,16 +212,31 @@ export default class SpacesView {
     this.scroll = ScrollHandle.new();
     this.activeAt = -1;
     this.machines = [];
+    this.machinesLoaded = false;
     try {
       this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
       if (!this.reconnecting || typeof this.reconnecting !== "object" || Array.isArray(this.reconnecting)) this.reconnecting = {};
       for (const state of Object.values(this.reconnecting)) state.busy = false;
-    } catch { this.reconnecting = {}; }
-    try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
+    } catch {
+      this.reconnecting = {};
+    }
+    try {
+      this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
+    } catch {
+      this.folded = new Set();
+    }
     if (checking()) return;
     this.refreshMachines(cx);
-    cx.timer.every(15000, (cx) => this.refreshMachines(cx));
-    cx.timer.every(150, (cx) => this.tick(cx));
+    cx.timer.every(15000, (cx) => {
+      if (window()?.visible) this.refreshMachines(cx);
+    });
+    cx.timer.every(150, (cx) => {
+      if (window()?.visible) this.tick(cx);
+    });
+  }
+
+  save(key, value) {
+    if (this.persist) localStorage.setItem(key, JSON.stringify(value));
   }
 
   close() {
@@ -128,6 +263,12 @@ export default class SpacesView {
     cx?.notify();
   }
 
+  cancelSpaceDrag(cx) {
+    if (this.pressed === null) return;
+    this.pressed = this.over = null;
+    cx.notify();
+  }
+
   tick(cx) {
     const now = Date.now();
     // Auto-unfold a folded machine group after hovering with a matching dragged tab.
@@ -140,7 +281,7 @@ export default class SpacesView {
         this.unfoldHover = null;
         if (this.folded.has(m)) {
           this.folded.delete(m);
-          localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
+          this.save("machines.folded", [...this.folded]);
           cx.notify();
         }
       }
@@ -152,62 +293,81 @@ export default class SpacesView {
 
   checkNew(cx, now = Date.now()) {
     const sp = spaces();
+    const ms = machines();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
-    const due = this.due(now, sp, panes());
+    const due = this.due(now, sp, panes(), ms);
     if (due.size) this.refreshGit(due, cx);
-    if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now)) cx.notify();
+    if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now, ms)) cx.notify();
   }
 
-  due(now, sp, ps) {
-    const at = {};
-    for (const s of sp) at[s.id] = where(s, ps);
-    const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
-    for (const k of Object.keys(this.git)) if (!keys.has(k)) {
-      delete this.git[k];
-      delete this.checked[k];
-      this.unsure.delete(k);
+  due(now, sp, ps, ms) {
+    const { spaceByTab, locations } = spaceLocations(sp, ps);
+    const at = Object.fromEntries(sp.map((s, i) => [s.id, locations[i].key]));
+    const placeByKey = new Map();
+    for (const loc of locations) if (loc.cwd) placeByKey.set(loc.key, loc.machine);
+    const keysSet = new Set(placeByKey.keys());
+    for (const k of Object.keys(this.git)) {
+      if (!keysSet.has(k)) {
+        delete this.git[k];
+        delete this.checked[k];
+        this.unsure.delete(k);
+      }
     }
     const repos = new Set(Object.values(this.git).filter(Boolean).map((g) => g.repo));
-    for (const [repo, pending] of this.watching) if (!repos.has(JSON.stringify([null, repo]))) {
-      this.watching.delete(repo);
-      pending.cancel();
+    for (const [repo, pending] of this.watching) {
+      if (!repos.has(JSON.stringify([null, repo]))) {
+        this.watching.delete(repo);
+        pending.cancel();
+      }
     }
-    const due = new Set([...keys].filter((k) => !(k in this.git)));
-    for (const [id, k] of Object.entries(at)) if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
+    const due = new Set([...keysSet].filter((k) => !(k in this.git)));
+    for (const [id, k] of Object.entries(at)) if (this.at[id] && this.at[id] !== k && keysSet.has(k)) due.add(k);
     this.at = at;
-    const spaceOf = {};
-    for (const s of sp) for (const t of s.tabs ?? []) spaceOf[t.id] = s;
     const busy = {};
     for (const p of ps) {
-      if (!p.terminal || !spaceOf[p.tab]) continue;
+      const space = spaceByTab.get(p.tab);
+      if (!p.terminal || !space) continue;
       busy[p.pane] = p.status === "working" || !(p.program?.shell || p.program?.agent);
-      if (this.busy[p.pane] && !busy[p.pane]) this.sameRepo(at[spaceOf[p.tab].id], keys).forEach((k) => due.add(k));
+      if (this.busy[p.pane] && !busy[p.pane]) this.sameRepo(at[space], keysSet).forEach((k) => due.add(k));
     }
     this.busy = busy;
-    for (const m of machines()) {
+    const returned = new Set();
+    for (const m of ms) {
       const ready = m.layout === "ready";
-      if (ready && this.ready[m.name] === false) for (const k of keys) if (JSON.parse(k)[0] === m.name) due.add(k);
+      if (ready && this.ready[m.name] === false) returned.add(m.name);
       this.ready[m.name] = ready;
     }
-    if (window()?.active) {
-      for (const k of keys) {
-        const asks = this.git[k] || this.unsure.has(k);
-        if (asks && !this.folded.has(JSON.parse(k)[0]) && now - (this.checked[k] ?? 0) > FALLBACK) due.add(k);
+    const active = window()?.active;
+    for (const [key, machine] of placeByKey) {
+      if (returned.has(machine)) due.add(key);
+      if (active && (this.git[key] || this.unsure.has(key)) && !this.folded.has(machine) && now - (this.checked[key] ?? 0) > FALLBACK) {
+        due.add(key);
       }
     }
     return due;
   }
 
-  sameRepo(key, keys) {
+  sameRepo(key, keysSet) {
     const repo = this.git[key]?.repo;
-    return [key, ...(repo ? [...keys].filter((k) => this.git[k]?.repo === repo) : [])];
+    return [key, ...(repo ? [...keysSet].filter((k) => this.git[k]?.repo === repo) : [])];
   }
 
   refreshMachines(cx) {
     cx.spawn(async (cx) => {
       try {
-        const r = await hc(["machine", "ls", "--json"]);
-        if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary);
+        const known = await coreMachines();
+        if (known) {
+          this.machines = known;
+          this.machinesLoaded = true;
+          let repaired = false;
+          for (const machine of known) {
+            if (machine.state !== "connected" || !Object.hasOwn(this.reconnecting, machine.name)) continue;
+            if (this.reconnecting[machine.name].busy) continue;
+            delete this.reconnecting[machine.name];
+            repaired = true;
+          }
+          if (repaired) this.save("machines.reconnecting", this.reconnecting);
+        }
       } catch {}
       cx.notify();
     });
@@ -223,7 +383,7 @@ export default class SpacesView {
     const state = (this.reconnecting[name] ??= { machine, removed: false });
     state.busy = true;
     state.error = null;
-    localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+    this.save("machines.reconnecting", this.reconnecting);
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -231,14 +391,16 @@ export default class SpacesView {
           const r = await hc([...args, "--json"]);
           if (r.code !== 0) {
             let error;
-            try { error = JSON.parse(r.stdout || r.stderr).error?.message; } catch {}
+            try {
+              error = JSON.parse(r.stdout || r.stderr).error?.message;
+            } catch {}
             throw new Error(error || r.stderr || r.stdout || "Couldn't connect.");
           }
         };
         if (!state.removed) {
           await ask(["machine", "rm", name]);
           state.removed = true;
-          localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+          this.save("machines.reconnecting", this.reconnecting);
         }
         const args = ["machine", "add"];
         if (machine.via) args.push("--via", machine.target);
@@ -248,30 +410,30 @@ export default class SpacesView {
         if (machine.temporary) args.push("--temp");
         await ask(args);
         this.folded.delete(name);
-        localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
+        this.save("machines.folded", [...this.folded]);
         delete this.reconnecting[name];
       } catch (e) {
         state.error = String(e.message ?? e);
         state.busy = false;
       }
-      localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+      this.save("machines.reconnecting", this.reconnecting);
       this.refreshMachines(cx);
       cx.notify();
     });
   }
 
-  refreshGit(keys, cx) {
-    for (const k of keys) this.pending.add(k);
+  refreshGit(keysSet, cx) {
+    for (const k of keysSet) this.pending.add(k);
     if (this.refreshing) return;
     this.refreshing = true;
     cx.spawn(async (cx) => {
       while (this.pending.size) {
-        const batch = [...this.pending];
+        const list = [...this.pending];
         this.pending.clear();
         let next = 0;
         await Promise.all(
-          Array.from({ length: Math.min(AT_ONCE, batch.length) }, async () => {
-            while (next < batch.length) await this.check(batch[next++], cx);
+          Array.from({ length: Math.min(AT_ONCE, list.length) }, async () => {
+            while (next < list.length) await this.check(list[next++], cx);
           }),
         );
       }
@@ -331,9 +493,9 @@ export default class SpacesView {
           await current;
           if (this.watching.get(repo) !== current) return;
           const mine = JSON.stringify([null, repo]);
-          const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
-          if (!keys.length) break;
-          this.refreshGit(keys, cx);
+          const matched = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
+          if (!matched.length) break;
+          this.refreshGit(matched, cx);
           current = watchFolder(repo);
           this.watching.set(repo, current);
         }
@@ -343,41 +505,50 @@ export default class SpacesView {
   }
 
   menu(w) {
-    openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: w.id } } });
+    openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: w.id } });
   }
 
-  orderingDue(now) {
+  orderingDue(now, ms) {
     return (
       this.ordering &&
       now - this.ordering.at >= 1000 &&
-      this.ordering.machines.every((name) => machines().some((m) => m.name === name && m.layout === "ready"))
+      this.ordering.machines.every((name) => ms.some((m) => m.name === name && m.layout === "ready"))
     );
   }
 
-  ordered() {
-    const sp = spaces();
-    const ps = panes();
-    const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
-    for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
-    const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
+  ordered(sp, ms) {
+    const { locations } = spaceLocations(sp, panes());
+    const now = Date.now();
+    const list = sp.map((w, i) => {
+      const key = locations[i].key;
+      if (!this.shown.has(w.id) && (key in this.git || now - (this.born[w.id] ??= now) > 1500)) {
+        this.shown.add(w.id);
+      }
+      return { w, i, g: this.git[key] ?? null };
+    });
     const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
     const nested = (r) => r.g?.linked && mains.has(r.g.repo);
+    const worktrees = new Map();
+    for (const r of list) {
+      if (!nested(r)) continue;
+      if (!worktrees.has(r.g.repo)) worktrees.set(r.g.repo, []);
+      worktrees.get(r.g.repo).push({ ...r, tree: true });
+    }
     const out = [];
     const placed = new Set();
     for (const r of list) {
       if (nested(r)) continue;
-      out.push({ ...r, tree: null });
+      out.push({ ...r, tree: false });
       if (!r.g || r.g.linked || placed.has(r.g.repo)) continue;
       placed.add(r.g.repo);
-      const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
-      kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
+      for (const k of worktrees.get(r.g.repo) ?? []) out.push(k);
     }
     const order = sp.map((w) => w.id);
     const target = out.map((r) => r.w.id);
-    const key = JSON.stringify([order, target, machines()]);
+    const key = JSON.stringify([order, target, ms]);
     if (order.every((id, i) => id === target[i])) {
       this.ordering = null;
-    } else if (this.ordering?.key !== key || this.orderingDue(Date.now())) {
+    } else if (this.ordering?.key !== key || this.orderingDue(now, ms)) {
       const moved = new Set();
       this.ordering = { key, at: Date.now(), machines: [] };
       for (let i = 0; i < out.length; i++) {
@@ -392,18 +563,22 @@ export default class SpacesView {
     return out.filter((r) => this.shown.has(r.w.id));
   }
 
-  grouped(t, collapsed, drag, activeTarget) {
-    const rows = this.ordered();
-    const draw = (r) => (collapsed ? this.compact(r, t, drag, activeTarget) : this.row(r, t, drag, activeTarget));
+  grouped(t, collapsed, sp, ms, colors, drag, activeTarget) {
+    const rows = this.ordered(sp, ms);
+    const fromIndex = this.pressed === null ? -1 : sp.findIndex((s) => s.id === this.pressed);
+    const draw = (r) => {
+      const fill = markFill(t, colors[r.w.id]);
+      return collapsed ? this.compact(r, t, fill, drag, activeTarget) : this.row(r, t, fill, fromIndex, sp, drag, activeTarget);
+    };
     this.activeAt = -1;
     let before = 0;
     const remote = [...new Set([...rows.map((r) => r.w.machine).filter(Boolean), ...this.machines.map((m) => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = (m) => {
-      const mLayout = machines().find((k) => k.name === m)?.layout;
+      const mLayout = ms.find((k) => k.name === m)?.layout;
       return (
         mLayout === "loading" ||
         (!mLayout && this.machines.some((k) => k.name === m && k.state === "connected")) ||
-        spaces().some((s) => (s.machine ?? null) === m && !this.shown.has(s.id))
+        sp.some((s) => (s.machine ?? null) === m && !this.shown.has(s.id))
       );
     };
     const loadingRow = (m) =>
@@ -431,7 +606,7 @@ export default class SpacesView {
       const rebuilt = this.rebuilt(machine) || !!repair;
       const login = machine?.state === "needs_login" ? `hc machine login ${m}` : null;
       const folded = this.folded.has(m);
-      const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(13).flex_none();
+      const machineIcon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(13).flex_none();
       const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
       const matchesDragMachine = Boolean(drag?.outsideBar) && (drag.machine ?? null) === (m ?? null);
       const canDropMachineNew = Boolean(drag?.outsideBar) && canDropNewSpace(drag, m ?? null);
@@ -496,7 +671,7 @@ export default class SpacesView {
             return;
           }
           folded ? this.folded.delete(m) : this.folded.add(m);
-          localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
+          this.save("machines.folded", [...this.folded]);
           cx.notify();
         })
         .when(machine?.keeps_running_after_logout === false, (el) =>
@@ -513,8 +688,8 @@ export default class SpacesView {
               .child("⚠"),
           ),
         )
-        .when(!collapsed, (el) => el.child(icon))
-        .when(collapsed, (el) => el.child(div().relative().flex_none().child(icon).when(Boolean(m), (el) => el.child(badge))))
+        .when(!collapsed, (el) => el.child(machineIcon))
+        .when(collapsed, (el) => el.child(div().relative().flex_none().child(machineIcon).when(Boolean(m), (el) => el.child(badge))))
         .when(!collapsed, (el) =>
           el
             .child(div().flex_1().truncate().child(m ?? "This computer"))
@@ -673,17 +848,15 @@ export default class SpacesView {
       .items_center()
       .text_size(11.5)
       .text_color(t.dim)
-      .when(Boolean(loc), (el) => el.child(div().min_w(0).truncate().child(loc)))
-      .when(g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
-      .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
+      .when(Boolean(loc), (el) => el.child(div().min_w(0).max_w(110).truncate().tooltip(loc).child(loc)))
+      .when(g.ahead > 0, (el) => el.child(div().flex_none().child(`\u2191${g.ahead}`)))
+      .when(g.behind > 0, (el) => el.child(div().flex_none().child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t, drag, activeTarget) {
+  row({ w, i, g, tree }, t, fill, fromIndex, sp, drag, activeTarget) {
     const on = w.active;
-    const fromIndex = this.pressed === null ? -1 : spaces().findIndex((s) => s.id === this.pressed);
-    const colors = shared("space.colors") ?? {};
-    const color = colors[w.id] ?? "ansi6";
-    const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+    const emoji = EMOJI.exec(w.name)?.[0];
+    const letters = lettersOn();
     const tabDragging = Boolean(drag?.outsideBar);
     const droppable = tabDragging && canDropOnSpace(drag, w);
     const targeted = droppable && activeTarget?.kind === "space" && activeTarget.spaceId === w.id;
@@ -691,11 +864,11 @@ export default class SpacesView {
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
-      .px(8)
-      .h(rowHeight({ tree }))
+      .px(7)
+      .h(tree ? 28 : 30)
       .flex_none()
       .justify_center()
-      .rounded(8)
+      .rounded(7)
       .border_1()
       .border_color(targeted ? t.accent : "#00000000")
       .when(targeted, (el) => el.bg(withAlpha(t.accent, "24")))
@@ -740,9 +913,10 @@ export default class SpacesView {
           }
           return;
         }
-        const source = spaces().find((s) => s.id === this.pressed);
+        if (this.pressed === null) return;
+        const source = sp.find((s) => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
-        if (this.pressed !== null && this.over !== over) {
+        if (this.over !== over) {
           this.over = over;
           cx.notify();
         }
@@ -767,30 +941,35 @@ export default class SpacesView {
           .gap(9)
           .items_center()
           .when(Boolean(tree), (el) => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
-          .when(!tree, (el) =>
+          .when(!tree && letters, (el) => el.child(letterMark(w.name, fill, 18, 10.5)))
+          .when(!tree && !letters, (el) =>
             el.child(
               h_flex()
-                .size(18)
+                .w(15)
                 .flex_none()
-                .rounded(5)
-                .bg(fill)
                 .items_center()
                 .justify_center()
-                .text_size(10.5)
-                .font_bold()
-                .text_color("#ffffff")
-                .child(spaceAvatar(w.name)),
+                .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill)),
             ),
           )
-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
+          .child(
+            div()
+              .flex_initial()
+              .min_w(SIDE_MIN)
+              .truncate()
+              .text_color(targeted || on ? t.foreground : t.muted)
+              .child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name),
+          )
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
   }
 
-  compact({ w, i }, t, drag, activeTarget) {
+  compact({ w }, t, fill, drag, activeTarget) {
+    const emoji = EMOJI.exec(w.name)?.[0];
     const tabDragging = Boolean(drag?.outsideBar);
     const droppable = tabDragging && canDropOnSpace(drag, w);
     const targeted = droppable && activeTarget?.kind === "space" && activeTarget.spaceId === w.id;
+
     return railCell(
       h_flex()
         .id(`space-${w.id}`)
@@ -829,8 +1008,18 @@ export default class SpacesView {
         .on_click(() => {
           if (!getActiveDrag()) run("space.select", { id: w.id });
         })
-        .child(div().text_color(targeted || w.active ? t.foreground : t.muted).child(String(i + 1)))
-        .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))),
+        .on_mouse_down("right", () => {
+          if (!getActiveDrag()) this.menu(w);
+        })
+        .tooltip(w.name)
+        .child(
+          lettersOn()
+            ? letterMark(w.name, fill, 18, 10.5)
+            : emoji
+              ? div().text_size(14).child(emoji)
+              : div().size(12).rounded(4).bg(fill).opacity(w.active || targeted ? 1 : 0.75),
+        )
+        .child(div().absolute().right(2).text_size(10).text_color(tone(t, w.status)).child(glyph(w.status))),
     );
   }
 
@@ -865,7 +1054,7 @@ export default class SpacesView {
           .when(collapsed, (el) => el.w(RAIL_CELL).justify_center())
           .when(!collapsed, (el) => el.w_full().px(10).gap(7))
           .items_center()
-          .rounded(8)
+          .rounded(7)
           .border_1()
           .border_color(targeted ? t.accent : t.border)
           .bg(targeted ? withAlpha(t.accent, "24") : t.chrome)
@@ -876,9 +1065,49 @@ export default class SpacesView {
       );
   }
 
+  search(t, mac, width) {
+    const hint = formatShortcut(keys().find((k) => k.section === "global" && k.action === "app.palette")?.keys, mac);
+    return h_flex()
+      .id("sheet-search")
+      .h(28)
+      .flex_1()
+      .min_w(0)
+      .items_center()
+      .px(9)
+      .gap(8)
+      .rounded(7)
+      .bg(t.hover)
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.selected).text_color(t.foreground))
+      .cursor_pointer()
+      .on_mouse_move((_e, cx) => {
+        if (getActiveDrag()) {
+          this.unfoldHover = null;
+          this.clearHoverIf(() => true, cx);
+        }
+      })
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click(() => {
+        if (!getActiveDrag()) run("app.palette");
+      })
+      .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"))
+      .when(Boolean(hint) && width >= 210, (el) => el.child(div().flex_none().text_size(11).child(hint)));
+  }
+
+  revealSpace() {
+    if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
+  }
+
   render() {
     const t = theme();
-    const collapsed = narrow();
+    const root = layout();
+    const node = findNode(root, SIDEBAR.id);
+    const width = node?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
+    const narrow = !expanded(width);
+    const mac = window()?.platform === "macos";
+    const searchRow = mac && !narrow && !window()?.fullscreen;
+
     const drag = getActiveDrag();
     const activeTarget = drag ? getDropTarget(drag.id) : null;
     if (!drag && (this.dropHover || this.unfoldHover)) {
@@ -886,25 +1115,43 @@ export default class SpacesView {
       this.unfoldHover = null;
     }
 
-    const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
-    const ids = new Set(sp.map((p) => p.id));
-    const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
-    let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
+    const ms = machines();
+    const colors = { ...(shared("space.colors") ?? {}) };
+    let changed = false;
+    if (
+      sp.length &&
+      this.machinesLoaded &&
+      ms.length &&
+      ms.every((m) => m.layout === "ready") &&
+      this.machines.every((m) => m.state === "connected" && ms.some((slot) => slot.name === m.name))
+    ) {
+      const ids = new Set(sp.map((p) => p.id));
+      for (const id of Object.keys(colors)) {
+        if (ids.has(id)) continue;
+        delete colors[id];
+        changed = true;
+      }
+    }
+    const counts = new Map(PALETTE.map(([token]) => [token, 0]));
+    for (const color of Object.values(colors)) if (counts.has(color)) counts.set(color, counts.get(color) + 1);
     for (const p of sp) {
-      if (kept[p.id] || p.name === "~") continue;
-      const uses = (c) => Object.values(kept).filter((v) => v === c).length;
-      kept[p.id] = palette.reduce((best, c) => (uses(c) < uses(best) ? c : best));
+      if (colors[p.id] || p.name === "~") continue;
+      let color = DEFAULT_COLOR;
+      for (const [token, count] of counts) if (count < counts.get(color)) color = token;
+      colors[p.id] = color;
+      counts.set(color, counts.get(color) + 1);
       changed = true;
     }
-    if (changed) setShared("space.colors", kept);
+    if (changed) setShared("space.colors", colors);
 
-    const list = this.grouped(t, collapsed, drag, activeTarget);
-    const active = sp.find((p) => p.active)?.id;
-    if (active !== this.revealed || this.activeAt !== this.revealedAt) {
+    const spaceRows = this.grouped(t, narrow, sp, ms, colors, drag, activeTarget);
+    const active = sp.find((s) => s.active)?.id;
+    if (active !== this.revealed || this.activeAt !== this.revealedAt || this.narrow !== narrow) {
       this.revealed = active;
       this.revealedAt = this.activeAt;
-      if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
+      this.narrow = narrow;
+      this.revealSpace();
     }
 
     const showDragHint = Boolean(drag?.outsideBar);
@@ -915,9 +1162,9 @@ export default class SpacesView {
       .id("tab-drag-spaces")
       .size_full()
       .min_h(0)
-      .bg(t.chrome)
       .text_size(13)
       .on_window_mouse_move((e, cx) => {
+        if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
         if (!this.dropHover && !this.unfoldHover) return;
         const lp = e.local_position;
         const b = e.bounds;
@@ -930,24 +1177,27 @@ export default class SpacesView {
           cx.notify();
         }
       })
+      .when(searchRow, (el) => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
       .child(
         h_flex()
-          .h(31)
-          .pl(16)
-          .pr(10)
-          .gap(6)
+          .h(30)
+          .flex_none()
+          .px(8)
+          .mt(1)
+          .mx(narrow ? 0 : 8)
           .items_center()
           .justify_between()
           .text_size(11.5)
+          .font_medium()
           .text_color(showDragHint ? t.accent : t.dim)
+          .when(narrow, (el) => el.justify_center().px(0))
           .on_mouse_move((_e, cx) => {
             if (getActiveDrag()) {
               this.unfoldHover = null;
               this.clearHoverIf(() => true, cx);
             }
           })
-          .when(collapsed, (el) => el.pl(0).pr(0).justify_center())
-          .when(!collapsed, (el) =>
+          .when(!narrow, (el) =>
             el.child(
               div()
                 .flex_1()
@@ -957,18 +1207,19 @@ export default class SpacesView {
             ),
           )
           .child(
-            div()
-              .id("space-new")
+            h_flex()
+              .id("sheet-new-space")
               .size(26)
               .flex_none()
-              .flex()
               .items_center()
               .justify_center()
-              .rounded(6)
+              .rounded(7)
               .border_1()
               .border_color(headerNewTargeted ? t.accent : "#00000000")
               .when(headerNewTargeted, (el) => el.bg(withAlpha(t.accent, "24")).text_color(t.foreground))
-              .when(!headerNewTargeted, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+              .when(!headerNewTargeted, (el) => el.text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+              .cursor_pointer()
+              .tooltip("New space")
               .on_hover((hovered, cx) => {
                 const active = getActiveDrag();
                 if (hovered && canDropNewSpace(active)) {
@@ -988,21 +1239,21 @@ export default class SpacesView {
                   }
                 }
               })
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click(() => {
                 if (!getActiveDrag()) run("space.new");
               })
-              .child(svg("mods/workspace-chrome/plus.svg").size(14)),
+              .child(icon("plus", 15)),
           ),
       )
       .child(
         v_flex()
-          .id("spaces-scroll")
+          .id("sheet-spaces")
           .flex_1()
           .min_h(0)
-          .px(collapsed ? 0 : 8)
-          .pb(14)
+          .px(narrow ? 0 : 8)
           .overflow_y_scrollbar()
-          .mode("always")
+          .mode("hover")
           .track_scroll(this.scroll)
           .on_mouse_move((_e, cx) => {
             const active = getActiveDrag();
@@ -1011,17 +1262,13 @@ export default class SpacesView {
             }
           })
           .on_size_change((_size, cx) => {
-            if (this.activeAt >= 0) {
-              this.scroll.scroll_to_item(this.activeAt);
-              cx.notify();
-            }
-          })
-          .on_mouse_up("left", (_e, cx) => {
-            this.pressed = null;
+            if (this.activeAt < 0) return;
+            this.revealSpace();
             cx.notify();
           })
-          .children(list)
-          .when(allowNewSpace, (el) => el.child(this.newSpaceZone(t, collapsed, drag, activeTarget))),
+          .on_mouse_up("left", (_e, cx) => this.cancelSpaceDrag(cx))
+          .children(spaceRows)
+          .when(allowNewSpace, (el) => el.child(this.newSpaceZone(t, narrow, drag, activeTarget))),
       );
   }
 }

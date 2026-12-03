@@ -1,10 +1,41 @@
-// Adapted from the Herdr App v0.1.18 Tabs mod under Apache-2.0.
-// Adds cross-space Tab Transfer drag-and-drop (via the shared Drag Protocol)
-// and visual intra-bar reorder indicators while keeping stock tab bar behavior.
+// Adapted from the Herdr App v0.1.19 sheet-tabs mod under Apache-2.0.
+// Preserves connected sheet tabs, program_background surface matching, responsive
+// panel controls, and sidebar_button hide/rail integration while adding cross-space
+// Tab Transfer drag-and-drop (via the shared Drag Protocol) and intra-bar reorder
+// indicators.
 
 import { div, svg, image } from "gpui-kit";
-import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, run, openOverlay, closeOverlay, theme, window, shared, layout, settings, props, checking } from "herdr";
+import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
+import {
+  spaces,
+  panes,
+  focused,
+  checking,
+  run,
+  openOverlay,
+  closeOverlay,
+  theme,
+  window,
+  shared,
+  setShared,
+  layout,
+  settings,
+  props,
+} from "herdr";
+import {
+  SIDEBAR,
+  DEFAULT_SIDEBAR_WIDTH,
+  expanded,
+  findNode,
+  railWidth,
+  sidebarMode,
+  sidebarWidthKey,
+  resizeSidebar,
+  rememberWidth,
+  toggleSidebar,
+  hideSidebar,
+  showSidebar,
+} from "./sidebar.js";
 import {
   DRAG_THRESHOLD_PX,
   getActiveDrag,
@@ -15,17 +46,9 @@ import {
   focusTransferredTab,
 } from "./protocol.js";
 
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
-}
-
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
+const TAB_HEIGHT = 35;
 
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
 // title, as the agents list does; a name the person gave stays.
@@ -34,15 +57,59 @@ function label(tab, lead) {
   const base = tab.named ? tab.name : prog ?? "Terminal";
   if (!lead?.program?.agent) return base;
   const live = clean(lead.title);
+  // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
   const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
+  const telling =
+    live &&
+    live !== lead.terminal &&
+    live !== prog &&
+    !path &&
+    !live.includes("@") &&
+    live.toLowerCase() !== lead.program.key;
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 
 function leadPaneOf(allPanes, tabId) {
-  return allPanes.find((p) => p.tab === tabId && p.program?.agent)
-    ?? allPanes.find((p) => p.tab === tabId && p.terminal)
-    ?? allPanes.find((p) => p.tab === tabId);
+  return (
+    allPanes.find((p) => p.tab === tabId && p.program?.agent) ??
+    allPanes.find((p) => p.tab === tabId && p.terminal) ??
+    allPanes.find((p) => p.tab === tabId)
+  );
+}
+
+// Black or white text, whichever reads better on a program's background.
+function inkOn(hex) {
+  const lin = (v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const [r, g, b] = [1, 3, 5].map((i) => lin(parseInt(hex.slice(i, i + 2), 16)));
+  const light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return (light + 0.05) / 0.05 >= 1.05 / (light + 0.05) ? "#000000" : "#ffffff";
+}
+
+function mix(background, foreground, weight) {
+  return (
+    "#" +
+    [1, 3, 5]
+      .map((i) => {
+        const base = parseInt(background.slice(i, i + 2), 16);
+        const ink = parseInt(foreground.slice(i, i + 2), 16);
+        return Math.round(base + (ink - base) * weight)
+          .toString(16)
+          .padStart(2, "0");
+      })
+      .join("")
+  );
+}
+
+function shownPanel(panel, body) {
+  return panel && !panel.hidden ? body?.active ?? null : null;
+}
+
+function savedPanels() {
+  try {
+    const panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
+    if (panels && typeof panels === "object" && !Array.isArray(panels)) return panels;
+  } catch {}
+  return {};
 }
 
 function isOutsideBounds(e) {
@@ -62,8 +129,6 @@ export default class TabsView {
     this.ghostOverlayId = null;
     this.dragFocus = cx.focus_handle();
     this.scroll = ScrollHandle.new();
-    try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
-    if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     if (!checking()) clearDragProtocol();
   }
@@ -170,7 +235,6 @@ export default class TabsView {
           this.pendingFocus = null;
           return;
         }
-        // Wait briefly for herdr-app's core doc sync event to land.
         while (this.pendingFocus && Date.now() < this.pendingFocus.expiresAt) {
           await cx.sleep(30);
           if (!this.pendingFocus || focusTransferredTab(this.pendingFocus)) {
@@ -255,6 +319,50 @@ export default class TabsView {
     cx.notify();
   }
 
+  savePanel(space, value) {
+    const panels = savedPanels();
+    if (checking() || panels[space] === value) return;
+    localStorage.setItem("panels", JSON.stringify({ ...panels, [space]: value }));
+  }
+
+  showPanel(value, cx) {
+    const pending = { want: value };
+    this.pending = pending;
+    cx.timer.after(1000, (cx) => {
+      if (this.pending !== pending) return;
+      this.pending = null;
+      cx.notify();
+    });
+    if (value) {
+      run("layout.select", { stack: "panel-body", child: value });
+      run("layout.show", { id: "panel" });
+    } else {
+      run("layout.hide", { id: "panel" });
+    }
+  }
+
+  choosePanel(space, value, cx) {
+    if (space) this.savePanel(space.id, value);
+    this.showPanel(value, cx);
+  }
+
+  syncSidebar(sidebar) {
+    const previous = this.sidebarMode;
+    const mode = (this.sidebarMode = sidebarMode());
+    if (!sidebar) return;
+
+    const width = sidebar.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
+    if (mode === "hide" && !expanded(width) && (previous === "rail" || sidebar.hidden)) {
+      if (previous === "rail" && !sidebar.hidden) hideSidebar();
+      const remembered = shared(sidebarWidthKey());
+      resizeSidebar(expanded(remembered) ? remembered : DEFAULT_SIDEBAR_WIDTH);
+    } else if (mode === "rail" && previous === "hide" && sidebar.hidden) {
+      if (expanded(width)) setShared(sidebarWidthKey(), width);
+      resizeSidebar(railWidth());
+      showSidebar();
+    }
+  }
+
   // One tab per wheel notch.
   wheel(e) {
     if (e.delta_lines) {
@@ -274,37 +382,28 @@ export default class TabsView {
     run(e.delta.y > 0 ? "tab.prev" : "tab.next");
   }
 
-  // The side panel is remembered per space.
-  syncPanel(space, panel, body, enabled) {
+  syncPanel(space, panel, body, enabled, cx) {
     if (!space || !panel) return;
-    const now = panel.hidden ? null : body?.active ?? null;
+    const now = shownPanel(panel, body);
+    const stored = savedPanels()[space.id];
     if (space.id !== this.space) {
-      const first = this.space === undefined;
+      const switching = this.space !== undefined;
       this.space = space.id;
       this.pending = null;
-      if (!(first && !(space.id in this.panels))) {
-        const stored = this.panels[space.id] ?? null;
-        const want = enabled.includes(stored) ? stored : null;
-        if (want !== now) {
-          this.pending = { want, until: Date.now() + 1000 };
-          if (want) {
-            run("layout.select", { stack: "panel-body", child: want });
-            run("layout.show", { id: "panel" });
-          } else run("layout.hide", { id: "panel" });
-          return;
-        }
+      const want = enabled.includes(stored) ? stored : null;
+      if (switching && want !== now) {
+        this.showPanel(want, cx);
+        return;
       }
     }
-    if (this.pending) {
-      if (this.pending.want !== now && Date.now() < this.pending.until) return;
-      this.pending = null;
+    if (this.pending && this.pending.want !== now) return;
+    this.pending = null;
+    if (now !== null || typeof stored !== "string" || enabled.includes(stored)) {
+      this.savePanel(space.id, now);
     }
-    if (this.panels[space.id] === now) return;
-    this.panels[space.id] = now;
-    localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     if (this.pendingFocus && focusTransferredTab(this.pendingFocus)) {
       this.pendingFocus = null;
@@ -314,6 +413,24 @@ export default class TabsView {
     const shown = space?.tabs ?? [];
     const active = shown.findIndex((tab) => tab.active);
     const selected = shown[active]?.id;
+    const allPanes = panes();
+    const root = layout();
+    const sidebar = findNode(root, SIDEBAR.id);
+    const w = window();
+    rememberWidth(root, sidebar);
+    this.syncSidebar(sidebar);
+
+    // With the sidebar gone the sheet would touch the window's edge: give it the same margin as on the right.
+    const leftMargin = findNode(root, "sheet-left-margin");
+    if (leftMargin && Boolean(leftMargin.hidden) === Boolean(sidebar?.hidden)) {
+      run(sidebar?.hidden ? "layout.show" : "layout.hide", { id: "sheet-left-margin" });
+    }
+
+    const lightsPadding =
+      w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
+        ? Math.max(0, (root.traffic_lights[0] + 64) / (settings().zoom || 1) - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
+        : 0;
+
     if (selected !== this.selected || active !== this.selectedIndex) {
       this.selected = selected;
       this.selectedIndex = active;
@@ -329,61 +446,79 @@ export default class TabsView {
       clearDragProtocol();
     }
 
-    const allPanes = panes();
+    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    const windows = w?.platform === "windows";
+    const rowWidth = (this.rowWidth ?? Infinity) / (settings().zoom || 1);
+    const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
+    const restore = sidebar?.hidden ? 28 : 0;
+    const compact = rowWidth - Math.max(11, lightsPadding) - 12 - captions - restore - 28 < 90;
+    const left = Math.max(compact ? 4 : 11, lightsPadding);
+    const right = compact ? 4 : 12;
+    const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
+    const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
+    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);
+    const iconWidths = enabled.filter((panel) => panel === "files" || panel === "changes").length * 32;
+    const panelLabels = tabRoom >= 110 + panelWidths;
+    const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
+    const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
+    const narrowTab = tabWidth < 145;
+
     const stop = (_e, cx) => cx.stop_propagation();
-    const button = (id, text, action) =>
+    const button = (id, icon, labelText, action, round = false, size = round ? 22 : 28) =>
       div()
         .id(id)
-        .size(26)
+        .size(size)
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(6)
-        .text_color(t.dim)
+        .rounded(round ? size / 2 : 6)
+        .when(round, (el) => el.bg(t.raised))
+        .text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .accessibility_label(labelText)
+        .tooltip(labelText)
         .on_mouse_down("left", stop)
         .on_click(action)
-        .child(text);
+        .child(icon);
+
+    const onSheet = allPanes.filter((p) => p.tab === selected);
+    const sheetColor = (onSheet.find((p) => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
+    const sheetInk = sheetColor && inkOn(sheetColor);
+    const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);
+    const foot = (side) => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
 
     const activeDrag = getActiveDrag();
     const dragging = Boolean(this.press?.started);
+
     const item = (c, i) => {
       const lead = leadPaneOf(allPanes, c.id);
       const program = lead?.program;
       const name = label(c, lead);
+      const programSheet = c.active && sheetColor;
+      const ink = c.active ? sheetInk ?? t.foreground : t.muted;
+      const squeeze = c.active && narrowTab;
       const isDragged = (dragging && this.press.tabId === c.id) || Boolean(activeDrag && activeDrag.tabId === c.id);
       const isReorderTarget = dragging && !this.press.outsideBar && this.overTabId === c.id && this.press.tabId !== c.id;
-      return h_flex()
-        .relative()
+
+      const tab = h_flex()
         .id(`tab-${c.id}`)
-        .h(29)
-        .px(10)
-        .gap(7)
-        .rounded(7)
+        .h(TAB_HEIGHT)
+        .px(squeeze ? 4 : 13)
+        .gap(squeeze ? 4 : 7)
+        .rounded_t(9)
         .items_center()
         .flex_none()
-        .text_size(12.8)
-        .when(i <= active, (el) => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
-        .border(1)
-        .border_color(isDragged ? t.accent : (c.active ? t.border : t.chrome))
-        .bg(c.active ? t.raised : t.chrome)
-        .text_color(c.active ? t.foreground : t.muted)
-        .when(isDragged, (el) => el.opacity(0.45))
-        .when(!dragging, (el) => el.hover((s) => s.bg(t.hover)))
-        .when(isReorderTarget, (el) =>
-          el.child(
-            div()
-              .absolute()
-              .top(3)
-              .bottom(3)
-              .w(2)
-              .rounded(1)
-              .bg(t.accent)
-              .when(this.press.fromIndex < i, (line) => line.right(-2))
-              .when(this.press.fromIndex > i, (line) => line.left(-2)),
-          ),
+        .text_size(12.5)
+        .when(c.active, (el) =>
+          el
+            .bg(sheetColor ?? t.background)
+            .font_medium()
+            .when(Number.isFinite(tabWidth), (el) => el.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)),
         )
+        .when(!programSheet && !dragging, (el) => el.hover((s) => s.bg(t.hover)))
+        .when(isDragged, (el) => el.border_1().border_color(t.accent).opacity(0.45))
+        .text_color(ink)
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
           if (e.click_count === 2) {
@@ -422,15 +557,27 @@ export default class TabsView {
           cx.stop_propagation();
           if (space) openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } });
         })
-        .when(Boolean(program?.icon), (el) => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
-        .child(div().max_w(170).truncate().child(c.zoomed ? `${name} Z` : name))
-        .when(c.status === "working", (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-        .when(c.status === "blocked" || c.status === "done", (el) => el.child(div().size(6).rounded(3).bg(t[c.status])))
-        .when(c.active, (el) =>
+        .when(Boolean(program?.icon), (el) =>
+          el.child(
+            div()
+              .flex_none()
+              .opacity(c.active ? 1 : 0.6)
+              .child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14)),
+          ),
+        )
+        .child(div().min_w(0).max_w(170).truncate().child(name))
+        .when(!squeeze && Boolean(c.zoomed), (el) => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent)))
+        .when(!squeeze && c.status === "working", (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+        .when(!squeeze && (c.status === "blocked" || c.status === "done"), (el) => el.child(div().size(6).rounded(3).bg(t[c.status])))
+        .when(c.active && !squeeze, (el) =>
           el.child(
             div()
               .id(`close-${c.id}`)
-              .text_color(t.dim)
+              .flex_none()
+              .text_color(closeInk ?? t.dim)
+              .hover((s) => s.text_color(ink))
+              .accessibility_label("Close tab")
+              .tooltip("Close tab")
               .on_mouse_down("left", stop)
               .on_click((_e, cx) => {
                 cx.stop_propagation();
@@ -439,47 +586,69 @@ export default class TabsView {
               .child(svg("mods/pane/close.svg").size(12)),
           ),
         );
+
+      return h_flex()
+        .id(`tab-slot-${c.id}`)
+        .relative()
+        .h(TAB_HEIGHT)
+        .items_start()
+        .flex_none()
+        .when(c.active && !compact, (el) => el.px(9))
+        .when(i <= active, (el) =>
+          el.on_size_change((_size, cx) => {
+            this.scroll.scroll_to_item(active);
+            cx.notify();
+          }),
+        )
+        .child(tab)
+        .when(c.active && !compact && !isDragged, (el) => el.child(foot("left").left(0)))
+        .when(c.active && !compact && !isDragged, (el) => el.child(foot("right").right(0)))
+        .when(isReorderTarget, (el) =>
+          el.child(
+            div()
+              .absolute()
+              .top(4)
+              .bottom(4)
+              .w(2)
+              .rounded(1)
+              .bg(t.accent)
+              .when(this.press.fromIndex < i, (line) => line.right(0))
+              .when(this.press.fromIndex > i, (line) => line.left(0)),
+          ),
+        );
     };
 
-    const root = layout();
-    const sidebar = find(root, "sidebar");
-    const w = window();
-    const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
-      ? Math.max(10, (root.traffic_lights[0] + 64) / (settings().zoom || 1) - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
-      : 10;
-    const panel = find(root, "panel");
-    const body = find(root, "panel-body");
-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
-    this.syncPanel(space, panel, body, enabled);
+    const panel = findNode(root, "panel");
+    const body = findNode(root, "panel-body");
+    this.syncPanel(space, panel, body, enabled, cx);
 
-    const panelButton = (id, text, icon) => {
+    const panelButton = (id, labelText, iconPath) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex()
         .id(`panel-${id}`)
-        .h(26)
-        .px(8)
-        .gap(5)
+        .h(28)
+        .px(9)
+        .gap(6)
         .flex_none()
         .items_center()
-        .rounded(6)
-        .text_size(12)
-        .bg(on ? t.selected : t.chrome)
+        .rounded(7)
+        .accessibility_label(labelText)
+        .when(!panelLabels, (el) => el.tooltip(labelText))
+        .text_size(12.5)
+        .when(on, (el) => el.bg(t.selected))
         .text_color(on ? t.foreground : t.muted)
         .hover((s) => s.bg(t.hover))
         .on_mouse_down("left", stop)
-        .on_click(() => {
-          if (on) run("layout.hide", { id: "panel" });
-          else {
-            run("layout.select", { stack: "panel-body", child: id });
-            run("layout.show", { id: "panel" });
-          }
-        })
-        .child(svg(icon).size(14))
-        .child(text);
+        .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx))
+        .child(svg(iconPath).size(14))
+        .when(panelLabels, (el) => el.child(labelText));
     };
 
+    const windowIcon = (name) => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
+    const captionSize = compact ? 20 : windows ? 28 : 22;
+
     return h_flex()
-      .id("tab-drag-bar")
+      .id("sheet-tab-row")
       .track_focus(this.dragFocus)
       .on_key_down((e, cx) => {
         if (this.press?.started && e.key === "escape") {
@@ -487,44 +656,110 @@ export default class TabsView {
           this.cancelDrag(cx, true);
         }
       })
+      .relative()
       .size_full()
       .min_w(0)
-      .px(10)
-      .pl(lightsPadding)
-      .gap(3)
-      .items_center()
-      .bg(t.chrome)
-      .border_b(1)
-      .border_color(t.border)
+      .pl(left)
+      .pr(right)
+      .on_size_change(({ width }, cx) => {
+        if (width === this.rowWidth) return;
+        this.rowWidth = width;
+        cx.notify();
+      })
       .on_window_mouse_move((e, cx) => this.onWindowMove(e, cx))
       .on_window_mouse_up("left", (e, cx) => this.onWindowUp(e, cx))
       .on_scroll_wheel((e) => this.wheel(e))
+      .when(Boolean(sidebar?.hidden), (el) =>
+        el.child(
+          h_flex()
+            .h(TAB_HEIGHT)
+            .self_end()
+            .flex_none()
+            .items_center()
+            .child(
+              Button.new("restore-sidebar")
+                .size(28)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(6)
+                .text_color(t.muted)
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .focus((s) => s.bg(t.selected))
+                .accessibility_label("Show sidebar")
+                .tooltip("Show sidebar")
+                .on_mouse_down("left", stop)
+                .on_click(toggleSidebar)
+                .child(svg("mods/workspace-chrome/sidebar.svg").size(15)),
+            ),
+        ),
+      )
       .child(
-        h_flex()
-          .id("tab-scroll")
-          .flex_1()
+        div()
+          .relative()
+          .flex_initial()
           .min_w(0)
           .h_full()
-          .items_center()
-          .gap(3)
-          .overflow_x_scrollbar()
-          .track_scroll(this.scroll)
-          .on_size_change((_size, cx) => {
-            if (active >= 0) {
-              this.scroll.scroll_to_item(active);
-              cx.notify();
-            }
-          })
-          .children(shown.map(item)),
+          .child(
+            h_flex()
+              .id("tab-scroll")
+              .h_full()
+              .items_end()
+              .overflow_x_scroll()
+              .track_scroll(this.scroll)
+              .on_size_change((_size, cx) => {
+                if (active >= 0) {
+                  this.scroll.scroll_to_item(active);
+                  cx.notify();
+                }
+              })
+              .children(shown.map(item)),
+          )
+          .when(shown.length > 0, (el) => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9))),
       )
-      .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
-      .when(enabled.includes("files"), (el) => el.child(panelButton("files", "Files", "mods/files/file.svg")))
-      .when(enabled.includes("changes"), (el) => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
-      .when(w?.buttons, (el) =>
-        el
-          .child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
-          .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
-          .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))),
+      .child(
+        div()
+          .h(TAB_HEIGHT)
+          .self_end()
+          .flex_none()
+          .flex()
+          .items_center()
+          .child(
+            button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () =>
+              openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }),
+            ),
+          ),
+      )
+      .child(div().flex_1())
+      .child(
+        h_flex()
+          .h(TAB_HEIGHT)
+          .self_end()
+          .flex_none()
+          .items_center()
+          .when(panelIcons && enabled.includes("files"), (el) => el.child(panelButton("files", "Files", "mods/files/file.svg")))
+          .when(panelIcons && enabled.includes("changes"), (el) => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
+          .when(w?.buttons, (el) =>
+            el.child(
+              h_flex()
+                .ml(compact ? 0 : 16)
+                .gap(compact ? 4 : 8)
+                .flex_none()
+                .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
+                .child(
+                  button(
+                    "maximize",
+                    windowIcon(w.maximized ? "restore" : "max"),
+                    w.maximized ? "Restore" : "Maximize",
+                    () => run("window.maximize"),
+                    !windows,
+                    captionSize,
+                  ),
+                )
+                .child(button("close-window", windowIcon("close"), "Close window", () => run("window.close"), !windows, captionSize)),
+            ),
+          ),
       );
   }
 }
