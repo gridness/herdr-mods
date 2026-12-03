@@ -182,6 +182,8 @@ export default class Agents extends View {
     this.persist = !checking();
     this.idleOpen = localStorage.getItem("idle.open") === "true";
     this.folded = new Set();
+    this.syncEpoch = 0;
+    this.workingRings = new Set();
     this.pendingPins = new Map();
     this.writingPins = new Set();
     this.restoringPins = new Set();
@@ -197,6 +199,23 @@ export default class Agents extends View {
         if (window()?.visible && agents().length) cx.notify();
       });
     }
+  }
+
+  syncWorkingRings(ringIds) {
+    if (window()?.active === false) {
+      this.workingRings = new Set();
+      return;
+    }
+    const next = new Set(ringIds);
+    if (next.size > 1) {
+      for (const id of next) {
+        if (!this.workingRings.has(id)) {
+          this.syncEpoch += 1;
+          break;
+        }
+      }
+    }
+    this.workingRings = next;
   }
 
   mark(t, status, compact = false, ringId = "working") {
@@ -220,7 +239,12 @@ export default class Agents extends View {
         return slot.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
       }
       const refreshHz = props()?.refreshHz === 120 ? 120 : 60;
-      return slot.child(image(`mods/agent-spinner/working-${refreshHz}.webp`).id(`working-ring-${ringId}`).size(12).flex_none());
+      return slot.child(
+        image(`mods/agent-spinner/working-${refreshHz}.webp`)
+          .id(`working-ring-${this.syncEpoch}-${ringId}`)
+          .size(12)
+          .flex_none(),
+      );
     }
     const dot = div().size(7).rounded_full();
     if (status === "idle") return slot.child(dot.border(1.5).border_color(t.idle ?? t.dim));
@@ -548,6 +572,9 @@ export default class Agents extends View {
     setAgentOrder(ordered.map(({ agent }) => agent.address));
 
     if (rail) {
+      this.syncWorkingRings(
+        ordered.filter(({ agent }) => agent.status === "working").map(({ agent }) => `rail-${agent.address}`),
+      );
       return ordered.map(({ agent: a }, i) =>
         h_flex()
           .flex_none()
@@ -589,10 +616,39 @@ export default class Agents extends View {
       else groups.push({ id, label: byPriority ? SECTIONS[section] : agent.space_name, members: [item], state: byPriority ? section : null });
     }
 
-    return groups.flatMap(({ id, label, members, state }) => {
-      const idle = state === "idle";
-      const open = idle ? this.idleOpen : !this.folded.has(id);
-      const topStatus = members.reduce((top, { agent }) => (urgency(agent.status) > urgency(top) ? agent.status : top), null);
+    const choices = helperChoices();
+    const sections = groups.map((group) => {
+      const idle = group.state === "idle";
+      const open = idle ? this.idleOpen : !this.folded.has(group.id);
+      const topStatus = group.members.reduce((top, { agent }) => (urgency(agent.status) > urgency(top) ? agent.status : top), null);
+      const entries = open
+        ? group.members.map(({ agent }) => {
+            const kids = helpers.get(agent.address);
+            const forced = kids.some((k) => k.status === "blocked");
+            const folded = (choices[agent.address] ?? layoutOptions().helpers === "folded") && !forced;
+            return { agent, kids, forced, folded };
+          })
+        : [];
+      return { ...group, idle, open, topStatus, entries };
+    });
+
+    const activeRings = [];
+    for (const { id, open, topStatus, entries } of sections) {
+      if (!open && !byPriority && topStatus === "working") {
+        activeRings.push(`group-${id}`);
+      }
+      for (const { agent, kids, folded } of entries) {
+        if (agent.status === "working") activeRings.push(`row-${agent.address}`);
+        if (!folded) {
+          for (const k of kids) {
+            if (k.status === "working") activeRings.push(`sub-${agent.address}-${k.terminal.address}`);
+          }
+        }
+      }
+    }
+    this.syncWorkingRings(activeRings);
+
+    return sections.flatMap(({ id, label, members, state, idle, open, topStatus, entries }) => {
       const header = h_flex()
         .id(`agent-section-${id}`)
         .mt(4)
@@ -620,20 +676,12 @@ export default class Agents extends View {
         .when(!open && !byPriority && topStatus && topStatus !== "idle", (el) => el.child(this.mark(t, topStatus, true, `group-${id}`)))
         .when(!open || idle, (el) => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim)));
 
-      const choices = helperChoices();
       return [
         header,
-        ...(open
-          ? members.flatMap(({ agent: a }) => {
-              const kids = helpers.get(a.address);
-              const forced = kids.some((k) => k.status === "blocked");
-              const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
-              return [
-                this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced),
-                ...(folded ? [] : kids.map((k) => this.subRow(t, a.address, k, shown, listed, byPriority))),
-              ];
-            })
-          : []),
+        ...entries.flatMap(({ agent: a, kids, forced, folded }) => [
+          this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced),
+          ...(folded ? [] : kids.map((k) => this.subRow(t, a.address, k, shown, listed, byPriority))),
+        ]),
       ];
     });
   }

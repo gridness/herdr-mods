@@ -10,7 +10,7 @@ Working agents show a 12 px amber ring beside their elapsed time. Agents waiting
 
 ## How it behaves
 
-At the matching refresh rate, the ring takes about 900 ms to make a turn. When the window loses focus, it uses Herdr's stock spinner. Click a row to focus its agent, use the sort button to switch between Priority and Grouped by space, fold Idle or per-agent helpers (following the `helpers` layout option), and expand from the rail respecting the `sidebar_button` layout option.
+At the matching refresh rate, the ring takes about 900 ms to make a turn. All visible working rings in the sidebar spin in sync; when a new working spinner appears, active rings realign together on the same frame. When the window loses focus, it uses Herdr's stock spinner. Click a row to focus its agent, use the sort button to switch between Priority and Grouped by space, fold Idle or per-agent helpers (following the `helpers` layout option), and expand from the rail respecting the `sidebar_button` layout option.
 
 ## Built from
 
