@@ -25,3 +25,17 @@ _Avoid_: Usage payload, cache entry, poll result
 **Quota Health**:
 The severity tier of a **Quota Bucket** based on its remaining share: Healthy (above the low threshold), Low (at or below the low threshold), or Critical (at or below the critical threshold, including exhausted).
 _Avoid_: Status level, warning state, color state
+
+### Tab Drag
+
+**Tab Transfer**:
+A live relocation of an existing tab — its terminals, agents, splits, mod panes, and custom name — from its current space to another existing or newly created space on the same machine without restarting processes.
+_Avoid_: Tab migration, tab copy, tab move, reparenting
+
+**Drop Target**:
+A valid sidebar destination on the same machine during an active tab drag: an existing space row, a collapsed rail tile, or a new-space zone.
+_Avoid_: Drop zone, hover target, landing slot
+
+**Drag Protocol**:
+The cross-mod contract between a tab bar and a Spaces sidebar that coordinates an active tab drag, its hovered **Drop Target**, and the resulting **Tab Transfer**.
+_Avoid_: Drag bus, shared drag state, IPC contract
