@@ -571,7 +571,7 @@ export default class AgentLimits extends View {
       .gap(single ? 6 : 4)
       .child(div().w(14).flex_none().text_size(10).text_color(t.dim).child(bucket.label))
       .child(this.progressBar(bucket.remaining, 4, t))
-      .child(div().w(28).flex_none().text_right().text_size(10.5).text_color(pctColor).child(formatPercent(bucket.remaining)));
+      .child(div().w(34).flex_none().whitespace_nowrap().text_right().text_size(10.5).text_color(pctColor).child(formatPercent(bucket.remaining)));
   }
 
   progressRing(fraction, size, t) {
@@ -585,12 +585,12 @@ export default class AgentLimits extends View {
 
   renderBucketRingCell(bucket, t) {
     if (!bucket) {
-      return div().w(50).flex_none();
+      return div().w(54).flex_none();
     }
     const health = quotaHealth(bucket.remaining, this.config);
     const pctColor = health === "healthy" ? t.muted : healthColor(health, t, "rings");
     return h_flex()
-      .w(50)
+      .w(54)
       .flex_none()
       .items_center()
       .justify_end()
@@ -598,8 +598,9 @@ export default class AgentLimits extends View {
       .child(this.progressRing(bucket.remaining, 15, t))
       .child(
         div()
-          .w(28)
+          .w(34)
           .flex_none()
+          .whitespace_nowrap()
           .text_right()
           .text_size(11)
           .font_medium()
@@ -619,6 +620,7 @@ export default class AgentLimits extends View {
       .child(div().text_size(9.5).text_color(t.dim).child(bucket.label))
       .child(
         div()
+          .whitespace_nowrap()
           .text_size(10.5)
           .font_medium()
           .text_color(pctColor)
@@ -712,7 +714,7 @@ export default class AgentLimits extends View {
           return h_flex()
             .flex_none()
             .items_center()
-            .gap(10)
+            .gap(8)
             .child(this.renderBucketRingCell(slot5h, t))
             .child(this.renderBucketRingCell(slot7d, t));
         })()
@@ -837,9 +839,9 @@ export default class AgentLimits extends View {
           h_flex()
             .flex_none()
             .items_center()
-            .gap(10)
-            .child(div().w(50).text_right().pr(2).text_size(10).text_color(t.dim).child("5h"))
-            .child(div().w(50).text_right().pr(2).text_size(10).text_color(t.dim).child("7d")),
+            .gap(8)
+            .child(div().w(54).text_right().pr(2).text_size(10).text_color(t.dim).child("5h"))
+            .child(div().w(54).text_right().pr(2).text_size(10).text_color(t.dim).child("7d")),
         ),
       );
   }
