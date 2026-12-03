@@ -97,18 +97,12 @@ export function ringStep(fraction) {
   return String(step).padStart(2, "0");
 }
 
-export function selectSidebarGroups(providerId, snapshot, config) {
+export function selectSidebarGroups(providerId, snapshot, primaryOnly) {
   const groups = snapshot?.groups ?? [];
-  if (!config?.primaryOnly || groups.length <= 1) return groups;
-  if (providerId === "agy") {
-    const primary = groups.find((g) => /gemini/i.test(g.shortName || g.name || ""));
-    return [primary ?? groups[0]];
-  }
-  if (providerId === "codex") {
-    const primary = groups.find((g) => g.id === "codex-codex" || /^codex$/i.test(g.shortName || ""));
-    return [primary ?? groups[0]];
-  }
-  return [groups[0]];
+  if (!primaryOnly || groups.length <= 1) return groups;
+  const matcher = PROVIDERS[providerId]?.isPrimaryGroup;
+  const primary = matcher ? groups.find((g) => matcher(g)) : null;
+  return [primary ?? groups[0]];
 }
 
 export function quotaHealth(fraction, config) {
@@ -120,15 +114,16 @@ export function quotaHealth(fraction, config) {
   return "healthy";
 }
 
-export function healthColor(health, t, style = "rings") {
+export function healthColor(health, t, view = "bars") {
   if (health === "critical") return t.blocked;
   if (health === "low") return t.working;
-  return style === "bars" ? t.muted : (t.done || t.accent || t.muted);
+  return view === "rings" ? (t.done || t.accent || t.muted) : t.muted;
 }
 
-export function worstFraction(snapshot, groupsOverride = null) {
+export function worstFraction(groupsOrSnapshot) {
+  const groups = Array.isArray(groupsOrSnapshot) ? groupsOrSnapshot : (groupsOrSnapshot?.groups ?? []);
   let min = null;
-  for (const group of groupsOverride ?? snapshot?.groups ?? []) {
+  for (const group of groups) {
     for (const bucket of group.buckets ?? []) {
       const f = clampFraction(bucket.remaining);
       if (f === null) continue;
@@ -464,6 +459,9 @@ export const PROVIDERS = {
     shortName: "Antigravity",
     icon: "icons/antigravity.svg",
     pollable: true,
+    isPrimaryGroup(group) {
+      return /gemini/i.test(group.shortName || group.name || "");
+    },
     matchTerminal(t) {
       return t.app === "antigravity" || t.program?.key === "antigravity" || t.program?.key === "agy";
     },
@@ -497,6 +495,9 @@ export const PROVIDERS = {
     shortName: "Codex",
     icon: "icons/codex.svg",
     pollable: true,
+    isPrimaryGroup(group) {
+      return group.id === "codex-codex" || /^codex$/i.test(group.shortName || "");
+    },
     matchTerminal(t) {
       return t.app === "codex" || t.program?.key === "codex";
     },
