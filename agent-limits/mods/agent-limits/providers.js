@@ -40,6 +40,8 @@ export function resolveConfig(rawProps) {
     ? Math.max(0, Math.min(lowThreshold, Number(p.criticalThreshold)))
     : 10;
   const refreshHz = Number(p.refreshHz) === 120 ? 120 : 60;
+  const view = p.view === "rings" ? "rings" : "bars";
+  const primaryOnly = p.primaryOnly === true;
 
   const defaultClaudeSnapshot = `${appHome()}/data/agent-limits/claude-limits.json`;
   const rawClaudePath = typeof p.claudeSnapshotPath === "string" && p.claudeSnapshotPath.trim()
@@ -53,6 +55,8 @@ export function resolveConfig(rawProps) {
     lowThreshold,
     criticalThreshold,
     refreshHz,
+    view,
+    primaryOnly,
     agyPath: cleanExecutable(p.agyPath),
     codexPath: cleanExecutable(p.codexPath),
     claudePath: cleanExecutable(p.claudePath),
@@ -85,6 +89,22 @@ export function barWidthPercent(fraction) {
   return Math.max(2, Math.min(99, Math.round(f * 100)));
 }
 
+export function ringStep(fraction) {
+  const f = clampFraction(fraction);
+  if (f === null || f <= 0) return "00";
+  if (f >= 1) return "50";
+  const step = Math.max(1, Math.min(49, Math.round(f * 50)));
+  return String(step).padStart(2, "0");
+}
+
+export function selectSidebarGroups(providerId, snapshot, primaryOnly) {
+  const groups = snapshot?.groups ?? [];
+  if (!primaryOnly || groups.length <= 1) return groups;
+  const matcher = PROVIDERS[providerId]?.isPrimaryGroup;
+  const primary = matcher ? groups.find((g) => matcher(g)) : null;
+  return [primary ?? groups[0]];
+}
+
 export function quotaHealth(fraction, config) {
   const f = clampFraction(fraction);
   if (f === null) return "healthy";
@@ -94,15 +114,16 @@ export function quotaHealth(fraction, config) {
   return "healthy";
 }
 
-export function healthColor(health, t) {
+export function healthColor(health, t, view = "bars") {
   if (health === "critical") return t.blocked;
   if (health === "low") return t.working;
-  return t.muted;
+  return view === "rings" ? (t.done || t.accent || t.muted) : t.muted;
 }
 
-export function worstFraction(snapshot) {
+export function worstFraction(groupsOrSnapshot) {
+  const groups = Array.isArray(groupsOrSnapshot) ? groupsOrSnapshot : (groupsOrSnapshot?.groups ?? []);
   let min = null;
-  for (const group of snapshot?.groups ?? []) {
+  for (const group of groups) {
     for (const bucket of group.buckets ?? []) {
       const f = clampFraction(bucket.remaining);
       if (f === null) continue;
@@ -438,6 +459,9 @@ export const PROVIDERS = {
     shortName: "Antigravity",
     icon: "icons/antigravity.svg",
     pollable: true,
+    isPrimaryGroup(group) {
+      return /gemini/i.test(group.shortName || group.name || "");
+    },
     matchTerminal(t) {
       return t.app === "antigravity" || t.program?.key === "antigravity" || t.program?.key === "agy";
     },
@@ -471,6 +495,9 @@ export const PROVIDERS = {
     shortName: "Codex",
     icon: "icons/codex.svg",
     pollable: true,
+    isPrimaryGroup(group) {
+      return group.id === "codex-codex" || /^codex$/i.test(group.shortName || "");
+    },
     matchTerminal(t) {
       return t.app === "codex" || t.program?.key === "codex";
     },

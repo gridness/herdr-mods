@@ -7,6 +7,7 @@ import {
   layout,
   openOverlay,
   props,
+  run,
   setShared,
   shared,
   terminals,
@@ -25,16 +26,21 @@ import {
   healthColor,
   quotaHealth,
   resolveConfig,
+  ringStep,
+  selectSidebarGroups,
   worstFraction,
 } from "./providers.js";
 
 const STATE_KEY = "agent-limits.state";
 const HOST_KEY = "agent-limits.host";
 const CMD_KEY = "agent-limits.command";
+const PREFS_KEY = "agent-limits.prefs";
 
 const TURN_DEBOUNCE_MS = 15000;
 const AUTO_COOLDOWN_MS = 60000;
 const STALE_REFRESH_LOCK_MS = 65000;
+const DEFAULT_BARS_PX = 152;
+const STALE_FALLBACK = "Last refresh failed; showing cached limits";
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -120,6 +126,60 @@ function isEntryRefreshing(entry, now) {
   return now - entry.refreshingAt < STALE_REFRESH_LOCK_MS;
 }
 
+function readRawPrefs() {
+  const raw = shared(PREFS_KEY);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const saved = {};
+  if (raw.view === "bars" || raw.view === "rings") saved.view = raw.view;
+  if (typeof raw.primaryOnly === "boolean") saved.primaryOnly = raw.primaryOnly;
+  return saved;
+}
+
+function resolvePrefs(config, saved) {
+  return {
+    view: saved.view ?? config.view,
+    primaryOnly: saved.primaryOnly ?? config.primaryOnly,
+  };
+}
+
+function readPrefs(config) {
+  return resolvePrefs(config, readRawPrefs());
+}
+
+function sidebarHeightForPrefs(prefs) {
+  if (prefs.view === "bars") return DEFAULT_BARS_PX;
+  return prefs.primaryOnly ? 96 : 118;
+}
+
+function isStandardBucketGroup(buckets) {
+  if (!buckets.length || buckets.length > 2) return false;
+  const seen = new Set();
+  for (const b of buckets) {
+    if (b.label !== "5h" && b.label !== "7d") return false;
+    if (seen.has(b.label)) return false;
+    seen.add(b.label);
+  }
+  return true;
+}
+
+function slotStandardBuckets(buckets) {
+  return [
+    buckets.find((b) => b.label === "5h") ?? null,
+    buckets.find((b) => b.label === "7d") ?? null,
+  ];
+}
+
+function rowTooltip(provider, group, entry, now) {
+  const lines = [`${provider.name} · ${group.name}`];
+  for (const b of group.buckets) {
+    lines.push(`${b.label}: ${formatPercent(b.remaining)} — ${formatReset(b.resetsAt, now, b.remaining)}`);
+  }
+  if (entry.status === "stale") {
+    lines.push(`Stale: ${entry.error || STALE_FALLBACK}`);
+  }
+  return lines.join("\n");
+}
+
 export default class AgentLimits extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -151,6 +211,11 @@ export default class AgentLimits extends View {
 
     setShared(HOST_KEY, this.hostId);
     this.clearStaleRefreshFlags();
+    const initialPrefs = readPrefs(this.config);
+    const sidebarBlock = findSidebarBlock(layout(), true);
+    if (initialPrefs.view === "rings" && sidebarBlock?.id && sidebarBlock.size?.px === DEFAULT_BARS_PX) {
+      run("layout.resize", { id: sidebarBlock.id, px: sidebarHeightForPrefs(initialPrefs) });
+    }
     cx.spawn((cx) => this.bootstrap(cx, true));
     cx.timer.every(60000, (cx) => this.onTick(cx));
   }
@@ -449,9 +514,25 @@ export default class AgentLimits extends View {
       mod: "agent-limits",
       kind: "popup",
       width: 420,
-      height: 500,
+      height: 520,
       props: { detail: true, config: this.config },
     });
+  }
+
+  updatePrefs(patch) {
+    if (checking()) return;
+    const raw = readRawPrefs();
+    const before = resolvePrefs(this.config, raw);
+    const nextSaved = { ...raw, ...patch };
+    const after = resolvePrefs(this.config, nextSaved);
+    if (after.view === before.view && after.primaryOnly === before.primaryOnly) {
+      return;
+    }
+    setShared(PREFS_KEY, nextSaved);
+    const block = findSidebarBlock(layout(), true);
+    if (block?.id) {
+      run("layout.resize", { id: block.id, px: sidebarHeightForPrefs(after) });
+    }
   }
 
   renderSpinner(id, size, color, bgColor) {
@@ -469,7 +550,7 @@ export default class AgentLimits extends View {
 
   progressBar(fraction, height, t, fullWidth = false) {
     const widthPct = barWidthPercent(fraction);
-    const color = healthColor(quotaHealth(fraction, this.config), t);
+    const color = healthColor(quotaHealth(fraction, this.config), t, "bars");
     const track = fullWidth ? div().w_full().flex_none() : div().flex_1().min_w(0);
     return track
       .h(height)
@@ -479,9 +560,9 @@ export default class AgentLimits extends View {
       .when(widthPct > 0, (el) => el.child(div().h_full().w(`${widthPct}%`).rounded_full().bg(color)));
   }
 
-  renderBucketCompact(bucket, single, t) {
+  renderBucketBar(bucket, single, t) {
     const health = quotaHealth(bucket.remaining, this.config);
-    const pctColor = health === "healthy" ? t.muted : healthColor(health, t);
+    const pctColor = health === "healthy" ? t.muted : healthColor(health, t, "bars");
     return h_flex()
       .flex_1()
       .min_w(0)
@@ -493,7 +574,279 @@ export default class AgentLimits extends View {
       .child(div().w(28).flex_none().text_right().text_size(10.5).text_color(pctColor).child(formatPercent(bucket.remaining)));
   }
 
-  renderSidebarExpanded(t, state, now) {
+  progressRing(fraction, size, t) {
+    const step = ringStep(fraction);
+    const color = healthColor(quotaHealth(fraction, this.config), t, "rings");
+    return svg(`mods/agent-limits/rings/ring-${step}.svg`)
+      .size(size)
+      .flex_none()
+      .text_color(color);
+  }
+
+  renderBucketRingCell(bucket, t) {
+    if (!bucket) {
+      return div().w(50).flex_none();
+    }
+    const health = quotaHealth(bucket.remaining, this.config);
+    const pctColor = health === "healthy" ? t.muted : healthColor(health, t, "rings");
+    return h_flex()
+      .w(50)
+      .flex_none()
+      .items_center()
+      .justify_end()
+      .gap(2)
+      .child(this.progressRing(bucket.remaining, 15, t))
+      .child(
+        div()
+          .w(28)
+          .flex_none()
+          .text_right()
+          .text_size(11)
+          .font_medium()
+          .text_color(pctColor)
+          .child(formatPercent(bucket.remaining)),
+      );
+  }
+
+  renderBucketRingInline(bucket, t) {
+    const health = quotaHealth(bucket.remaining, this.config);
+    const pctColor = health === "healthy" ? t.muted : healthColor(health, t, "rings");
+    return h_flex()
+      .flex_none()
+      .items_center()
+      .gap(3)
+      .child(this.progressRing(bucket.remaining, 14, t))
+      .child(div().text_size(9.5).text_color(t.dim).child(bucket.label))
+      .child(
+        div()
+          .text_size(10.5)
+          .font_medium()
+          .text_color(pctColor)
+          .child(formatPercent(bucket.remaining)),
+      );
+  }
+
+  renderStaleBadge(group, entry, t) {
+    return div()
+      .id(`al-stale-${group.id}`)
+      .flex_none()
+      .text_size(10)
+      .font_semibold()
+      .text_color(t.working)
+      .tooltip(entry.error || STALE_FALLBACK)
+      .child("!");
+  }
+
+  renderHeaderRefreshButton(anyRefreshing, isBars, t) {
+    const btnSize = isBars ? 18 : 16;
+    const iconSize = isBars ? 11 : 10;
+    return div()
+      .id("al-refresh")
+      .size(btnSize)
+      .flex()
+      .items_center()
+      .justify_center()
+      .rounded(4)
+      .cursor_pointer()
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(anyRefreshing ? "Refreshing limits…" : "Refresh limits")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.triggerRefresh("all", cx);
+      })
+      .child(
+        anyRefreshing
+          ? this.renderSpinner("al-spin-header", iconSize, t.muted, t.chrome)
+          : svg("mods/agent-limits/refresh.svg").size(iconSize).flex_none(),
+      );
+  }
+
+  renderGroupRowBars(provider, group, entry, rc) {
+    const { t, now } = rc;
+    const single = group.buckets.length === 1;
+    const stale = entry.status === "stale";
+    return v_flex()
+      .id(`al-row-${group.id}`)
+      .px(8)
+      .py(3)
+      .gap(2)
+      .rounded(7)
+      .flex_none()
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .tooltip(rowTooltip(provider, group, entry, now))
+      .on_click(() => this.openDetail())
+      .child(
+        h_flex()
+          .h(15)
+          .items_center()
+          .gap(6)
+          .child(image(provider.icon).w(12).h(12).flex_none())
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .text_size(11.5)
+              .font_medium()
+              .text_color(stale ? t.muted : t.foreground)
+              .child(group.shortName),
+          )
+          .when(stale, (el) => el.child(this.renderStaleBadge(group, entry, t))),
+      )
+      .child(
+        h_flex()
+          .items_center()
+          .gap(8)
+          .children(group.buckets.map((b) => this.renderBucketBar(b, single, t))),
+      );
+  }
+
+  renderGroupRowRings(provider, group, entry, rc, useRingGrid) {
+    const { t, now } = rc;
+    const stale = entry.status === "stale";
+    const bucketsEl = useRingGrid
+      ? (() => {
+          const [slot5h, slot7d] = slotStandardBuckets(group.buckets);
+          return h_flex()
+            .flex_none()
+            .items_center()
+            .gap(10)
+            .child(this.renderBucketRingCell(slot5h, t))
+            .child(this.renderBucketRingCell(slot7d, t));
+        })()
+      : h_flex()
+          .flex_none()
+          .items_center()
+          .gap(8)
+          .children(group.buckets.map((b) => this.renderBucketRingInline(b, t)));
+
+    return h_flex()
+      .id(`al-row-${group.id}`)
+      .h(21)
+      .px(6)
+      .gap(6)
+      .rounded(6)
+      .flex_none()
+      .items_center()
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .tooltip(rowTooltip(provider, group, entry, now))
+      .on_click(() => this.openDetail())
+      .child(image(provider.icon).w(12).h(12).flex_none())
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .truncate()
+          .text_size(11.5)
+          .font_medium()
+          .text_color(stale ? t.muted : t.foreground)
+          .child(group.shortName),
+      )
+      .when(stale, (el) => el.child(this.renderStaleBadge(group, entry, t)))
+      .child(bucketsEl);
+  }
+
+  renderStatusRow(provider, entry, refreshing, rc) {
+    const { t, prefs } = rc;
+    const isBars = prefs.view === "bars";
+    const isError = entry.status === "error";
+    const isSetup = entry.status === "setup";
+    const statusText = refreshing && !isSetup && !isError
+      ? "Loading…"
+      : isSetup
+        ? (isBars ? (entry.setupMessage || "Setup needed") : "Setup")
+        : isError
+          ? (isBars ? "Limits unavailable" : "Unavailable")
+          : "Waiting…";
+
+    return h_flex()
+      .id(`al-status-${provider.id}`)
+      .h(isBars ? 26 : 21)
+      .px(6)
+      .gap(6)
+      .rounded(6)
+      .flex_none()
+      .items_center()
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .tooltip(entry.setupDetail || entry.error || `${provider.name}: ${statusText}`)
+      .on_click(() => this.openDetail())
+      .child(image(provider.icon).w(12).h(12).flex_none())
+      .child(div().text_size(11.5).font_medium().text_color(t.muted).child(provider.shortName))
+      .child(div().flex_1().min_w(0))
+      .when(refreshing && !isSetup && !isError, (el) =>
+        el.child(this.renderSpinner(`al-spin-status-${provider.id}`, 10, t.dim, t.chrome)),
+      )
+      .child(
+        div()
+          .truncate()
+          .text_size(10.5)
+          .text_color(isError ? t.working : t.dim)
+          .child(statusText),
+      );
+  }
+
+  renderSidebarHeader(rc, { anyRefreshing, anyWarning, useRingGrid }) {
+    const { t, prefs } = rc;
+    const isBars = prefs.view === "bars";
+    const titleEl = h_flex()
+      .id("al-title")
+      .gap(5)
+      .items_center()
+      .cursor_pointer()
+      .on_click(() => this.openDetail())
+      .child(div().text_size(isBars ? 11.5 : 10.5).font_medium().text_color(t.dim).child("Limits"))
+      .when(anyWarning, (el) => el.child(div().size(5).rounded_full().bg(t.working)));
+    const refreshBtn = this.renderHeaderRefreshButton(anyRefreshing, isBars, t);
+
+    if (isBars) {
+      return h_flex()
+        .h(26)
+        .px(16)
+        .pt(6)
+        .pb(2)
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .child(titleEl)
+        .child(refreshBtn);
+    }
+
+    return h_flex()
+      .h(22)
+      .px(14)
+      .pt(4)
+      .pb(1)
+      .flex_none()
+      .items_center()
+      .gap(6)
+      .child(
+        h_flex()
+          .flex_1()
+          .min_w(0)
+          .items_center()
+          .gap(4)
+          .child(titleEl)
+          .child(refreshBtn),
+      )
+      .when(useRingGrid, (el) =>
+        el.child(
+          h_flex()
+            .flex_none()
+            .items_center()
+            .gap(10)
+            .child(div().w(50).text_right().pr(2).text_size(10).text_color(t.dim).child("5h"))
+            .child(div().w(50).text_right().pr(2).text_size(10).text_color(t.dim).child("7d")),
+        ),
+      );
+  }
+
+  renderSidebarExpanded(rc) {
+    const { t, state, now, prefs } = rc;
+    const isBars = prefs.view === "bars";
     const detected = state.detected;
     const anyRefreshing = detected.some((id) => isEntryRefreshing(state.providers[id], now));
     const anyWarning = detected.some((id) => {
@@ -501,15 +854,24 @@ export default class AgentLimits extends View {
       return st === "error" || st === "stale";
     });
 
+    const entries = detected.map((id) => {
+      const entry = state.providers[id] ?? {};
+      const groups = selectSidebarGroups(id, entry.snapshot, prefs.primaryOnly);
+      return { id, provider: PROVIDERS[id], entry, refreshing: isEntryRefreshing(entry, now), groups };
+    });
+    const visibleGroups = entries.flatMap((e) => e.groups);
+    const useRingGrid = !isBars && visibleGroups.length > 0 && visibleGroups.every((g) => isStandardBucketGroup(g.buckets));
+
     const rows = [];
+    const emptyTextSize = isBars ? 11.5 : 11;
     if (checking()) {
       rows.push(
         h_flex()
           .px(6)
-          .py(4)
+          .py(isBars ? 4 : 3)
           .gap(6)
           .items_center()
-          .text_size(11.5)
+          .text_size(emptyTextSize)
           .text_color(t.dim)
           .child("Agent limits preview"),
       );
@@ -517,10 +879,10 @@ export default class AgentLimits extends View {
       rows.push(
         h_flex()
           .px(6)
-          .py(6)
+          .py(isBars ? 6 : 4)
           .gap(6)
           .items_center()
-          .text_size(11.5)
+          .text_size(emptyTextSize)
           .text_color(t.dim)
           .child(this.renderSpinner("al-spin-detect", 11, t.dim, t.chrome))
           .child("Detecting agents…"),
@@ -530,113 +892,28 @@ export default class AgentLimits extends View {
         div()
           .id("al-empty")
           .px(6)
-          .py(4)
+          .py(isBars ? 4 : 3)
           .rounded(6)
           .cursor_pointer()
           .hover((s) => s.bg(t.hover))
           .on_click(() => this.openDetail())
-          .text_size(11.5)
+          .text_size(emptyTextSize)
           .text_color(t.dim)
           .child("No supported agents found"),
       );
     } else {
-      for (const id of detected) {
-        const provider = PROVIDERS[id];
-        const entry = state.providers[id] ?? {};
-        const refreshing = isEntryRefreshing(entry, now);
-        const groups = entry.snapshot?.groups ?? [];
-
+      for (const { provider, entry, refreshing, groups } of entries) {
         if (groups.length) {
           for (const group of groups) {
-            const single = group.buckets.length === 1;
-            const stale = entry.status === "stale";
             rows.push(
-              v_flex()
-                .id(`al-row-${group.id}`)
-                .px(8)
-                .py(3)
-                .gap(2)
-                .rounded(7)
-                .flex_none()
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover))
-                .on_click(() => this.openDetail())
-                .child(
-                  h_flex()
-                    .h(15)
-                    .items_center()
-                    .gap(6)
-                    .child(image(provider.icon).w(12).h(12).flex_none())
-                    .child(
-                      div()
-                        .flex_1()
-                        .min_w(0)
-                        .truncate()
-                        .text_size(11.5)
-                        .font_medium()
-                        .text_color(stale ? t.muted : t.foreground)
-                        .child(group.shortName),
-                    )
-                    .when(stale, (el) =>
-                      el.child(
-                        div()
-                          .id(`al-stale-${group.id}`)
-                          .flex_none()
-                          .text_size(10)
-                          .font_semibold()
-                          .text_color(t.working)
-                          .tooltip(entry.error || "Last refresh failed; showing cached limits")
-                          .child("!"),
-                      ),
-                    ),
-                )
-                .child(
-                  h_flex()
-                    .items_center()
-                    .gap(8)
-                    .children(group.buckets.map((b) => this.renderBucketCompact(b, single, t))),
-                ),
+              isBars
+                ? this.renderGroupRowBars(provider, group, entry, rc)
+                : this.renderGroupRowRings(provider, group, entry, rc, useRingGrid),
             );
           }
           continue;
         }
-
-        // Cold loading, setup-needed, or cold error row for this provider.
-        const isError = entry.status === "error";
-        const isSetup = entry.status === "setup";
-        const statusText = refreshing && !isSetup && !isError
-          ? "Loading…"
-          : isSetup
-            ? (entry.setupMessage || "Setup needed")
-            : isError
-              ? "Limits unavailable"
-              : "Waiting…";
-
-        rows.push(
-          h_flex()
-            .id(`al-status-${id}`)
-            .h(26)
-            .px(6)
-            .gap(6)
-            .rounded(6)
-            .items_center()
-            .cursor_pointer()
-            .hover((s) => s.bg(t.hover))
-            .on_click(() => this.openDetail())
-            .child(image(provider.icon).w(12).h(12).flex_none())
-            .child(div().text_size(11.5).font_medium().text_color(t.muted).child(provider.shortName))
-            .child(div().flex_1().min_w(0))
-            .when(refreshing && !isSetup && !isError, (el) =>
-              el.child(this.renderSpinner(`al-spin-status-${id}`, 10, t.dim, t.chrome)),
-            )
-            .child(
-              div()
-                .truncate()
-                .text_size(10.5)
-                .text_color(isError ? t.working : t.dim)
-                .child(statusText),
-            ),
-        );
+        rows.push(this.renderStatusRow(provider, entry, refreshing, rc));
       }
     }
 
@@ -647,107 +924,76 @@ export default class AgentLimits extends View {
       .border_t(1)
       .border_color(t.border)
       .text_size(12)
-      .child(
-        h_flex()
-          .h(26)
-          .px(16)
-          .pt(6)
-          .pb(2)
-          .flex_none()
-          .items_center()
-          .justify_between()
-          .child(
-            h_flex()
-              .id("al-title")
-              .gap(5)
-              .items_center()
-              .cursor_pointer()
-              .on_click(() => this.openDetail())
-              .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Limits"))
-              .when(anyWarning, (el) => el.child(div().size(5).rounded_full().bg(t.working))),
-          )
-          .child(
-            div()
-              .id("al-refresh")
-              .size(18)
-              .flex()
-              .items_center()
-              .justify_center()
-              .rounded(4)
-              .cursor_pointer()
-              .text_color(t.dim)
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .tooltip(anyRefreshing ? "Refreshing limits…" : "Refresh limits")
-              .on_click((_e, cx) => {
-                cx.stop_propagation();
-                this.triggerRefresh("all", cx);
-              })
-              .child(
-                anyRefreshing
-                  ? this.renderSpinner("al-spin-header", 11, t.muted, t.chrome)
-                  : svg("mods/agent-limits/refresh.svg").size(11).flex_none(),
-              ),
-          ),
-      )
+      .child(this.renderSidebarHeader(rc, { anyRefreshing, anyWarning, useRingGrid }))
       .child(
         v_flex()
           .id("al-body")
           .flex_1()
           .min_h(0)
           .px(8)
-          .pb(6)
-          .gap(2)
+          .when(!isBars, (el) => el.pt(1))
+          .pb(isBars ? 6 : 5)
+          .gap(isBars ? 2 : 1)
           .overflow_y_scrollbar()
           .children(rows),
       );
   }
 
-  renderSidebarCollapsed(t, state, now) {
+  renderSidebarCollapsed(rc) {
+    const { t, state, now, prefs } = rc;
     const detected = state.detected;
     const summaryLines = [];
     const items = [];
+    const isBars = prefs.view === "bars";
 
     for (const id of detected) {
       const provider = PROVIDERS[id];
       const entry = state.providers[id] ?? {};
       const refreshing = isEntryRefreshing(entry, now);
-      const worst = worstFraction(entry.snapshot);
-      let label = "–";
-      let color = t.dim;
+      const groups = selectSidebarGroups(id, entry.snapshot, prefs.primaryOnly);
+      const worst = worstFraction(groups);
 
+      let indicator;
       if (worst !== null) {
-        const health = quotaHealth(worst, this.config);
-        label = formatPercent(worst);
-        color = health === "healthy" ? t.muted : healthColor(health, t);
-        const parts = (entry.snapshot?.groups ?? []).map((g) => {
+        if (isBars) {
+          const health = quotaHealth(worst, this.config);
+          const color = health === "healthy" ? t.muted : healthColor(health, t, "bars");
+          indicator = div().text_size(10.5).font_medium().text_color(color).child(formatPercent(worst));
+        } else {
+          indicator = this.progressRing(worst, 14, t);
+        }
+        const parts = groups.map((g) => {
           const bStr = g.buckets.map((b) => `${b.label} ${formatPercent(b.remaining)}`).join(", ");
           return `${g.shortName}: ${bStr}`;
         });
         summaryLines.push(`${provider.name} — ${parts.join(" · ")}`);
       } else if (refreshing) {
-        label = "…";
+        indicator = isBars
+          ? div().text_size(10.5).text_color(t.dim).child("…")
+          : this.renderSpinner(`al-rail-spin-${id}`, 12, t.dim, t.chrome);
         summaryLines.push(`${provider.name} — Refreshing…`);
       } else if (entry.status === "error") {
-        label = "!";
-        color = t.working;
+        indicator = div().text_size(10.5).font_semibold().text_color(t.working).child("!");
         summaryLines.push(`${provider.name} — ${entry.error || "Unavailable"}`);
       } else if (entry.status === "setup") {
-        label = "–";
+        indicator = div().text_size(10.5).text_color(t.dim).child("–");
         summaryLines.push(`${provider.name} — ${entry.setupMessage || "Setup needed"}`);
+      } else {
+        indicator = div().text_size(10.5).text_color(t.dim).child("–");
       }
 
       items.push(
         h_flex()
           .id(`al-rail-${id}`)
-          .h(22)
+          .h(isBars ? 22 : 20)
           .px(4)
           .gap(4)
           .rounded(6)
           .items_center()
           .justify_center()
           .hover((s) => s.bg(t.hover))
-          .child(image(provider.icon).w(13).h(13).flex_none())
-          .child(div().text_size(10.5).font_medium().text_color(color).child(label)),
+          .child(image(provider.icon).w(isBars ? 13 : 12).h(isBars ? 13 : 12).flex_none())
+          .child(indicator),
       );
     }
 
@@ -761,9 +1007,9 @@ export default class AgentLimits extends View {
       .bg(t.chrome)
       .border_t(1)
       .border_color(t.border)
-      .py(6)
+      .py(isBars ? 6 : 4)
       .px(4)
-      .gap(4)
+      .gap(isBars ? 4 : 2)
       .items_center()
       .justify_center()
       .cursor_pointer()
@@ -772,9 +1018,39 @@ export default class AgentLimits extends View {
       .children(items);
   }
 
-  renderDetail(t, state, now) {
+  renderSegmented(idPrefix, options, activeValue, onSelect, t) {
+    return h_flex()
+      .p(2)
+      .gap(2)
+      .rounded(6)
+      .bg(t.raised)
+      .items_center()
+      .children(
+        options.map((opt) => {
+          const active = opt.value === activeValue;
+          return div()
+            .id(`${idPrefix}-${opt.key}`)
+            .px(8)
+            .py(2)
+            .rounded(4)
+            .cursor_pointer()
+            .text_size(11)
+            .font_medium()
+            .when(active, (el) => el.bg(t.surface).text_color(t.foreground))
+            .when(!active, (el) => el.text_color(t.dim).hover((s) => s.text_color(t.foreground)))
+            .on_click(() => {
+              if (!active) onSelect(opt.value);
+            })
+            .child(opt.label);
+        }),
+      );
+  }
+
+  renderDetail(rc) {
+    const { t, state, now, prefs } = rc;
     const detected = state.detected;
     const anyRefreshing = detected.some((id) => isEntryRefreshing(state.providers[id], now));
+    const isBars = prefs.view === "bars";
 
     const cards = detected.map((id) => {
       const provider = PROVIDERS[id];
@@ -890,18 +1166,36 @@ export default class AgentLimits extends View {
                 .children(
                   group.buckets.map((bucket) => {
                     const health = quotaHealth(bucket.remaining, this.config);
-                    const pctColor = health === "healthy" ? t.foreground : healthColor(health, t);
-                    return v_flex()
-                      .gap(3)
+                    const pctColor = health === "healthy"
+                      ? t.foreground
+                      : healthColor(health, t, isBars ? "bars" : "rings");
+                    if (isBars) {
+                      return v_flex()
+                        .gap(3)
+                        .child(
+                          h_flex()
+                            .items_center()
+                            .gap(8)
+                            .child(div().text_size(11.5).text_color(t.muted).child(bucket.fullLabel))
+                            .child(div().flex_1().min_w(0).truncate().text_right().text_size(10.5).text_color(t.dim).child(formatReset(bucket.resetsAt, now, bucket.remaining)))
+                            .child(div().w(34).flex_none().text_right().text_size(11.5).font_semibold().text_color(pctColor).child(formatPercent(bucket.remaining))),
+                        )
+                        .child(this.progressBar(bucket.remaining, 5, t, true));
+                    }
+                    return h_flex()
+                      .items_center()
+                      .gap(10)
+                      .py(2)
+                      .child(this.progressRing(bucket.remaining, 22, t))
                       .child(
-                        h_flex()
-                          .items_center()
-                          .gap(8)
+                        v_flex()
+                          .flex_1()
+                          .min_w(0)
+                          .gap(1)
                           .child(div().text_size(11.5).text_color(t.muted).child(bucket.fullLabel))
-                          .child(div().flex_1().min_w(0).truncate().text_right().text_size(10.5).text_color(t.dim).child(formatReset(bucket.resetsAt, now, bucket.remaining)))
-                          .child(div().w(34).flex_none().text_right().text_size(11.5).font_semibold().text_color(pctColor).child(formatPercent(bucket.remaining))),
+                          .child(div().truncate().text_size(10.5).text_color(t.dim).child(formatReset(bucket.resetsAt, now, bucket.remaining))),
                       )
-                      .child(this.progressBar(bucket.remaining, 5, t, true));
+                      .child(div().w(38).flex_none().text_right().text_size(12).font_semibold().text_color(pctColor).child(formatPercent(bucket.remaining)));
                   }),
                 ),
             ),
@@ -953,6 +1247,56 @@ export default class AgentLimits extends View {
                 if (props()?.overlay) closeOverlay(props().overlay);
               })
               .child(svg("mods/workspace-chrome/x.svg").size(14)),
+          ),
+      )
+      .child(
+        h_flex()
+          .id("al-prefs")
+          .flex_none()
+          .px(10)
+          .py(6)
+          .rounded(8)
+          .bg(t.surface)
+          .border(1)
+          .border_color(t.border)
+          .items_center()
+          .justify_between()
+          .gap(8)
+          .child(
+            h_flex()
+              .items_center()
+              .gap(6)
+              .child(div().text_size(11).text_color(t.dim).child("View"))
+              .child(
+                this.renderSegmented(
+                  "al-view",
+                  [
+                    { key: "bars", value: "bars", label: "Bars" },
+                    { key: "rings", value: "rings", label: "Rings" },
+                  ],
+                  prefs.view,
+                  (view) => this.updatePrefs({ view }),
+                  t,
+                ),
+              ),
+          )
+          .child(
+            h_flex()
+              .items_center()
+              .gap(6)
+              .child(div().text_size(11).text_color(t.dim).child("Sidebar"))
+              .child(
+                this.renderSegmented(
+                  "al-groups",
+                  [
+                    { key: "all", value: false, label: "All" },
+                    { key: "primary", value: true, label: "Primary" },
+                  ],
+                  prefs.primaryOnly,
+                  (primaryOnly) => this.updatePrefs({ primaryOnly }),
+                  t,
+                ),
+              ),
           ),
       )
       .child(
@@ -1043,12 +1387,14 @@ export default class AgentLimits extends View {
       this.watchAgentTurns(cx, state.detected);
     }
 
+    const rc = { t, state, now, prefs: readPrefs(this.config) };
+
     if (this.isOverlay) {
-      return this.renderDetail(t, state, now);
+      return this.renderDetail(rc);
     }
     if (isNarrowSidebar()) {
-      return this.renderSidebarCollapsed(t, state, now);
+      return this.renderSidebarCollapsed(rc);
     }
-    return this.renderSidebarExpanded(t, state, now);
+    return this.renderSidebarExpanded(rc);
   }
 }
