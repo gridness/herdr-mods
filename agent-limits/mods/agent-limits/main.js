@@ -229,6 +229,27 @@ function isEntryRefreshing(entry, now) {
   return now - entry.refreshingAt < STALE_REFRESH_LOCK_MS;
 }
 
+function partitionSidebarProviders(state) {
+  const visible = [];
+  const setupOnly = [];
+  for (const id of state.detected) {
+    if (state.providers[id]?.status === "setup") {
+      setupOnly.push(id);
+    } else {
+      visible.push(id);
+    }
+  }
+  return { visible, setupOnly };
+}
+
+function setupTooltipLines(setupIds, state) {
+  return setupIds.map((id) => {
+    const provider = PROVIDERS[id];
+    const entry = state.providers[id] ?? {};
+    return `${provider.name} — ${entry.setupMessage || "Setup needed"}`;
+  });
+}
+
 function readRawPrefs() {
   const raw = shared(PREFS_KEY);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
@@ -1146,14 +1167,11 @@ export default class AgentLimits extends View {
     const { t, prefs } = rc;
     const isBars = prefs.view === "bars";
     const isError = entry.status === "error";
-    const isSetup = entry.status === "setup";
-    const statusText = refreshing && !isSetup && !isError
+    const statusText = refreshing && !isError
       ? "Loading…"
-      : isSetup
-        ? (isBars ? (entry.setupMessage || "Setup needed") : "Setup")
-        : isError
-          ? (isBars ? "Limits unavailable" : "Unavailable")
-          : "Waiting…";
+      : isError
+        ? (isBars ? "Limits unavailable" : "Unavailable")
+        : "Waiting…";
 
     return h_flex()
       .id(`al-status-${provider.id}`)
@@ -1165,12 +1183,12 @@ export default class AgentLimits extends View {
       .items_center()
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
-      .tooltip(entry.setupDetail || entry.error || `${provider.name}: ${statusText}`)
+      .tooltip(entry.error || `${provider.name}: ${statusText}`)
       .on_click(() => this.openDetail())
       .child(image(provider.icon).w(12).h(12).flex_none())
       .child(div().text_size(11.5).font_medium().text_color(t.muted).child(provider.shortName))
       .child(div().flex_1().min_w(0))
-      .when(refreshing && !isSetup && !isError, (el) =>
+      .when(refreshing && !isError, (el) =>
         el.child(this.renderSpinner(`al-spin-status-${provider.id}`, 10, t.dim, t.chrome)),
       )
       .child(
@@ -1274,13 +1292,15 @@ export default class AgentLimits extends View {
     const { t, state, now, prefs } = rc;
     const isBars = prefs.view === "bars";
     const detected = state.detected;
-    const anyRefreshing = detected.some((id) => isEntryRefreshing(state.providers[id], now));
-    const anyWarning = detected.some((id) => {
+    const { visible, setupOnly } = partitionSidebarProviders(state);
+    const refreshTargets = visible.length ? visible : detected;
+    const anyRefreshing = refreshTargets.some((id) => isEntryRefreshing(state.providers[id], now));
+    const anyWarning = visible.some((id) => {
       const st = state.providers[id]?.status;
       return st === "error" || st === "stale";
     });
 
-    const entries = detected.map((id) => {
+    const entries = visible.map((id) => {
       const entry = state.providers[id] ?? {};
       const groups = selectSidebarGroups(id, entry.snapshot, prefs.primaryOnly);
       return { id, provider: PROVIDERS[id], entry, refreshing: isEntryRefreshing(entry, now), groups };
@@ -1328,6 +1348,21 @@ export default class AgentLimits extends View {
           .text_color(t.dim)
           .child("No supported agents found"),
       );
+    } else if (!entries.length) {
+      rows.push(
+        div()
+          .id("al-setup-only")
+          .px(6)
+          .py(isBars ? 4 : 3)
+          .rounded(6)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .tooltip([...setupTooltipLines(setupOnly, state), "Click to view setup instructions"].join("\n"))
+          .on_click(() => this.openDetail())
+          .text_size(emptyTextSize)
+          .text_color(t.dim)
+          .child("Setup needed"),
+      );
     } else {
       for (const { provider, entry, refreshing, groups } of entries) {
         if (groups.length) {
@@ -1370,20 +1405,19 @@ export default class AgentLimits extends View {
 
   summarizeProviders(rc, { primaryOnly = false } = {}) {
     const { state, now } = rc;
-    const detected = state.detected;
+    const { visible, setupOnly } = partitionSidebarProviders(state);
     const items = [];
     const tooltipLines = [];
     let anyRefreshing = false;
     let anyWarning = false;
     let overallWorst = null;
 
-    for (const id of detected) {
+    for (const id of visible) {
       const provider = PROVIDERS[id];
       const entry = state.providers[id] ?? {};
       const refreshing = isEntryRefreshing(entry, now);
       const stale = entry.status === "stale";
       const error = entry.status === "error";
-      const setup = entry.status === "setup";
       if (refreshing) anyRefreshing = true;
       if (error || stale) anyWarning = true;
 
@@ -1402,8 +1436,6 @@ export default class AgentLimits extends View {
         line = `${provider.name} — ${parts.join(" · ")}`;
         if (stale) {
           line += ` (stale: ${entry.error || STALE_FALLBACK})`;
-        } else if (setup) {
-          line += ` (${entry.setupMessage || "Setup needed"})`;
         }
         if (refreshing) {
           line += " · refreshing…";
@@ -1412,8 +1444,6 @@ export default class AgentLimits extends View {
         line = `${provider.name} — Refreshing…`;
       } else if (error) {
         line = `${provider.name} — ${entry.error || "Unavailable"}`;
-      } else if (setup) {
-        line = `${provider.name} — ${entry.setupMessage || "Setup needed"}`;
       } else {
         line = `${provider.name} — Waiting…`;
       }
@@ -1428,13 +1458,17 @@ export default class AgentLimits extends View {
         refreshing,
         stale,
         error,
-        setup,
       });
     }
 
+    const fallbackTooltip = setupOnly.length
+      ? [...setupTooltipLines(setupOnly, state), "Click to view setup instructions"].join("\n")
+      : "Agent limits";
+
     return {
       items,
-      tooltip: tooltipLines.join("\n") || "Agent limits",
+      setupOnly,
+      tooltip: tooltipLines.join("\n") || fallbackTooltip,
       anyRefreshing,
       anyWarning,
       overallWorst,
@@ -1539,7 +1573,7 @@ export default class AgentLimits extends View {
       : [
           !detected.length && !this.isDetectedReady() && !checking()
             ? this.renderSpinner("al-folded-detect", 11, t.dim, t.chrome)
-            : div().text_size(10.5).text_color(t.dim).child("–"),
+            : div().text_size(10.5).text_color(t.dim).child(summary.setupOnly.length ? "Setup" : "–"),
         ];
 
     return h_flex()
@@ -1613,7 +1647,9 @@ export default class AgentLimits extends View {
       badgeChildren = [
         !detected.length && !this.isDetectedReady() && !checking()
           ? this.renderSpinner("al-dock-detect", 11, t.dim, t.chrome)
-          : div().text_size(11).text_color(t.dim).child(dockWidth < 68 ? "–" : "Limits"),
+          : div().text_size(11).text_color(t.dim).child(
+              dockWidth < 68 ? "–" : (summary.setupOnly.length ? "Setup" : "Limits"),
+            ),
       ];
     } else if (useAggregate) {
       badgeChildren = [this.renderAggregateIndicator(summary, rc, { idPrefix: "al-dock-agg", ringSize: 14 })];
@@ -1878,7 +1914,7 @@ export default class AgentLimits extends View {
               .child(entry.error),
           ),
         )
-        .when(entry.status === "setup" && !snap, (el) =>
+        .when(entry.status === "setup", (el) =>
           el.child(
             v_flex()
               .gap(3)
