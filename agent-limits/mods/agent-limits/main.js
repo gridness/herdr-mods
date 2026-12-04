@@ -45,7 +45,8 @@ const DEFAULT_RINGS_ALL_PX = 118;
 const COLLAPSED_PX = 28;
 const DEFAULT_DOCK_PX = 128;
 const MIN_FOOTER_SIBLING_PX = 136;
-const TOGGLE_DEDUPE_MS = 80;
+const COMPACT_DOCK_MAX_HEIGHT = 36;
+const CMD_DEDUPE_MS = 80;
 const STALE_FALLBACK = "Last refresh failed; showing cached limits";
 
 const AUTO_HEIGHTS = new Set([
@@ -59,10 +60,20 @@ const AUTO_HEIGHTS = new Set([
 const runtime = {
   owner: null,
   instances: new Set(),
+  workQueue: [],
+  workWake: null,
   detectedReady: false,
-  lastToggleAt: 0,
+  lastCommand: { cmd: null, at: 0 },
   lastMainWidth: null,
 };
+
+function wakeWorkLoop() {
+  if (runtime.workWake) {
+    const wake = runtime.workWake;
+    runtime.workWake = null;
+    wake();
+  }
+}
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -82,7 +93,6 @@ function collectAgentLimitsEntries(node, parent = null, ancestorHidden = false, 
       node,
       parent,
       dock: Boolean(blockProps.dock),
-      pairId: typeof blockProps.pairId === "string" && blockProps.pairId ? blockProps.pairId : null,
       effectivelyVisible: !selfHidden,
     });
   }
@@ -94,27 +104,19 @@ function collectAgentLimitsEntries(node, parent = null, ancestorHidden = false, 
   return out;
 }
 
-function findPairEntries(tree, pairId = null, { includeHidden = true } = {}) {
-  const all = collectAgentLimitsEntries(tree);
-  const filtered = all.filter((entry) => includeHidden || entry.effectivelyVisible);
-  let pool;
-  if (pairId) {
-    pool = filtered.filter((entry) => entry.pairId === pairId);
-  } else {
-    const unpaired = filtered.filter((entry) => entry.pairId === null);
-    pool = unpaired.length ? unpaired : filtered;
-  }
-  const mainEntry = pool.find((entry) => !entry.dock && entry.effectivelyVisible)
-    ?? pool.find((entry) => !entry.dock)
+function findBlocks(tree) {
+  const entries = collectAgentLimitsEntries(tree);
+  const mainEntry = entries.find((entry) => !entry.dock && entry.effectivelyVisible)
+    ?? entries.find((entry) => !entry.dock)
     ?? null;
-  const dockEntry = pool.find((entry) => entry.dock && entry.effectivelyVisible)
-    ?? pool.find((entry) => entry.dock)
+  const dockEntry = entries.find((entry) => entry.dock && entry.effectivelyVisible)
+    ?? entries.find((entry) => entry.dock)
     ?? null;
   return { mainEntry, dockEntry };
 }
 
-function hasVisibleHostBlock(tree) {
-  return collectAgentLimitsEntries(tree).some((entry) => entry.effectivelyVisible);
+function hasHostBlock(tree) {
+  return collectAgentLimitsEntries(tree).length > 0;
 }
 
 function isVerticalParent(parent) {
@@ -136,10 +138,10 @@ function canUseDock(tree, dockEntry) {
   return availableSidebarWidth(tree) >= dockPx + MIN_FOOTER_SIBLING_PX;
 }
 
-function logicalWidth(size) {
-  if (!size || typeof size.width !== "number" || !Number.isFinite(size.width)) return null;
+function logicalDimension(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
   const zoom = Number(settings()?.zoom);
-  return zoom > 0 ? size.width / zoom : size.width;
+  return zoom > 0 ? value / zoom : value;
 }
 
 function hexLuminance(color) {
@@ -289,9 +291,9 @@ function applyMainBlockHeight(mainEntry, prefs, { resizeExpanded = false } = {})
   }
 }
 
-function syncLayoutForPrefs(prefs, { pairId = null, resizeExpanded = false } = {}) {
+function syncLayoutForPrefs(prefs, { resizeExpanded = false } = {}) {
   const tree = layout();
-  const { mainEntry, dockEntry } = findPairEntries(tree, pairId, { includeHidden: true });
+  const { mainEntry, dockEntry } = findBlocks(tree);
 
   if (mainEntry?.node?.id && dockEntry?.node?.id) {
     const useDock = prefs.collapsed && canUseDock(tree, dockEntry);
@@ -301,8 +303,9 @@ function syncLayoutForPrefs(prefs, { pairId = null, resizeExpanded = false } = {
       return;
     }
 
+    const revealingMain = Boolean(mainEntry.node.hidden && !prefs.collapsed);
     if (mainEntry.node.hidden) run("layout.show", { id: mainEntry.node.id });
-    applyMainBlockHeight(mainEntry, prefs, { resizeExpanded });
+    applyMainBlockHeight(mainEntry, prefs, { resizeExpanded: resizeExpanded || revealingMain });
     if (!dockEntry.node.hidden) run("layout.hide", { id: dockEntry.node.id });
     return;
   }
@@ -346,13 +349,13 @@ export default class AgentLimits extends View {
     const p = props() ?? {};
     this.isOverlay = Boolean(p.detail || p.overlay);
     this.isDock = !this.isOverlay && Boolean(p.dock);
-    this.pairId = typeof p.pairId === "string" && p.pairId ? p.pairId : null;
     const tree = layout();
-    const { mainEntry, dockEntry } = findPairEntries(tree, this.pairId, { includeHidden: true });
+    const { mainEntry, dockEntry } = findBlocks(tree);
     const inheritedProps = (this.isOverlay || this.isDock) && !p.config
       ? (mainEntry?.node?.content?.props ?? (this.isOverlay ? dockEntry?.node?.content?.props : null) ?? null)
       : null;
     this.config = resolveConfig(p.config ?? (inheritedProps ? { ...inheritedProps, ...p } : p));
+    this.closed = false;
     this.inFlight = new Set();
     this.debounceTokens = {};
     this.lastAutoAt = {};
@@ -361,17 +364,17 @@ export default class AgentLimits extends View {
     this.claudeWatchStarting = false;
     this.wasVisible = true;
     this.measuredWidth = null;
+    this.measuredHeight = null;
     this.lastCanDock = canUseDock(tree, dockEntry);
     this.localDetectedReady = false;
-    this.workQueue = [];
-    this.workWake = null;
+    this.handoffWake = null;
     this.ownerGeneration = 0;
 
     if (checking()) return;
 
     if (this.isOverlay) {
       cx.timer.every(30000, (cx) => cx.notify());
-      // If opened from the Command Palette without a live visible host, fetch directly.
+      // If opened from the Command Palette in a layout without a live host, fetch directly.
       if (!this.sidebarHostActive()) {
         cx.spawn((cx) => this.bootstrap(cx, false));
       }
@@ -380,7 +383,8 @@ export default class AgentLimits extends View {
 
     runtime.instances.add(this);
     this.startCommandLoop(cx);
-    if (!runtime.owner) {
+    this.startHandoffListener(cx);
+    if (!runtime.owner || runtime.owner.closed) {
       this.claimOwnership(cx);
     }
 
@@ -390,8 +394,8 @@ export default class AgentLimits extends View {
       && mainEntry?.node?.size?.px === DEFAULT_BARS_PX;
     cx.spawn(async (cx) => {
       await cx.sleep(0);
+      if (this.closed) return;
       syncLayoutForPrefs(readPrefs(this.config), {
-        pairId: this.pairId,
         resizeExpanded: migrateLegacyBarsHeight,
       });
       cx.notify();
@@ -399,6 +403,7 @@ export default class AgentLimits extends View {
   }
 
   claimOwnership(cx) {
+    if (this.closed) return;
     runtime.owner = this;
     this.ownerGeneration += 1;
     const generation = this.ownerGeneration;
@@ -409,36 +414,32 @@ export default class AgentLimits extends View {
   }
 
   isActiveOwner(generation = this.ownerGeneration) {
-    return runtime.owner === this && this.ownerGeneration === generation;
+    return !this.closed && runtime.owner === this && this.ownerGeneration === generation;
   }
 
   enqueueWork(req) {
     if (req.kind === "refresh") {
       const target = req.provider ?? "all";
-      const dup = this.workQueue.some((item) => item.kind === "refresh" && (item.provider === "all" || item.provider === target));
+      const dup = runtime.workQueue.some((item) => item.kind === "refresh" && (item.provider === "all" || item.provider === target));
       if (dup) return;
       if (target === "all") {
-        this.workQueue = this.workQueue.filter((item) => item.kind !== "refresh");
+        runtime.workQueue = runtime.workQueue.filter((item) => item.kind !== "refresh");
       }
     } else if (req.kind === "refreshStale") {
-      if (this.workQueue.some((item) => item.kind === "refreshStale")) return;
+      if (runtime.workQueue.some((item) => item.kind === "refreshStale")) return;
     } else if (req.kind === "turnRefresh") {
-      if (this.workQueue.some((item) => item.kind === "turnRefresh" && item.provider === req.provider)) return;
+      if (runtime.workQueue.some((item) => item.kind === "turnRefresh" && item.provider === req.provider)) return;
     }
-    this.workQueue.push(req);
-    if (this.workWake) {
-      const wake = this.workWake;
-      this.workWake = null;
-      wake();
-    }
+    runtime.workQueue.push(req);
+    wakeWorkLoop();
   }
 
   nextWorkItem() {
-    if (this.workQueue.length) {
-      return Promise.resolve(this.workQueue.shift());
+    if (runtime.workQueue.length) {
+      return Promise.resolve(runtime.workQueue.shift());
     }
     return new Promise((resolve) => {
-      this.workWake = () => resolve(this.workQueue.shift() ?? null);
+      runtime.workWake = () => resolve(runtime.workQueue.shift() ?? null);
     });
   }
 
@@ -464,15 +465,35 @@ export default class AgentLimits extends View {
     });
   }
 
+  startHandoffListener(cx) {
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await new Promise((resolve) => {
+          this.handoffWake = resolve;
+        });
+        this.handoffWake = null;
+        await cx.sleep(0);
+        if (this.closed) return;
+        if (!runtime.owner || runtime.owner.closed) {
+          this.claimOwnership(cx);
+        }
+      }
+    });
+  }
+
   startCommandLoop(cx) {
     cx.spawn(async (cx) => {
       for (;;) {
         const cmd = await nextCommand();
         await cx.sleep(0);
+        if (this.closed) return;
+        if (!cmd) continue;
+        const now = Date.now();
+        if (runtime.lastCommand.cmd === cmd && now - runtime.lastCommand.at < CMD_DEDUPE_MS) {
+          continue;
+        }
+        runtime.lastCommand = { cmd, at: now };
         if (cmd === "toggle") {
-          const now = Date.now();
-          if (now - runtime.lastToggleAt < TOGGLE_DEDUPE_MS) continue;
-          runtime.lastToggleAt = now;
           const prefs = readPrefs(this.config);
           this.updatePrefs({ collapsed: !prefs.collapsed }, { forceSync: true });
         } else if (cmd === "collapse") {
@@ -488,57 +509,80 @@ export default class AgentLimits extends View {
   }
 
   close() {
+    this.closed = true;
     this.ownerGeneration += 1;
     this.claudeWatchStarting = false;
     if (this.claudeWatch) {
       try { this.claudeWatch.cancel(); } catch { /* ignore */ }
       this.claudeWatch = null;
     }
+    if (this.handoffWake) {
+      const wake = this.handoffWake;
+      this.handoffWake = null;
+      wake();
+    }
     if (!this.isOverlay) {
       runtime.instances.delete(this);
       if (runtime.owner === this) {
         runtime.owner = null;
-        if (this.workWake) {
-          const wake = this.workWake;
-          this.workWake = null;
-          wake();
+        wakeWorkLoop();
+        for (const candidate of runtime.instances) {
+          if (!candidate.closed && candidate.handoffWake) {
+            const wake = candidate.handoffWake;
+            candidate.handoffWake = null;
+            wake();
+            break;
+          }
         }
       }
     }
   }
 
   sidebarHostActive() {
-    return Boolean(runtime.owner) && hasVisibleHostBlock(layout());
+    return Boolean(runtime.owner && !runtime.owner.closed) && hasHostBlock(layout());
   }
 
   isDetectedReady() {
-    return Boolean(runtime.owner ? runtime.detectedReady : this.localDetectedReady);
+    return Boolean(runtime.owner && !runtime.owner.closed ? runtime.detectedReady : this.localDetectedReady);
+  }
+
+  maybeSyncDockTransition(cx, prefs = readPrefs(this.config)) {
+    if (this.isOverlay || checking()) return;
+    const tree = layout();
+    const { mainEntry, dockEntry } = findBlocks(tree);
+    const dockNow = canUseDock(tree, dockEntry);
+    if (dockEntry && mainEntry && dockNow !== this.lastCanDock) {
+      this.lastCanDock = dockNow;
+      if (prefs.collapsed) {
+        cx.spawn(async (cx) => {
+          await cx.sleep(0);
+          if (this.closed) return;
+          syncLayoutForPrefs(readPrefs(this.config));
+          cx.notify();
+        });
+      }
+    }
   }
 
   handleSizeChange(size, cx) {
-    const width = logicalWidth(size);
-    if (width === null) return;
+    const width = logicalDimension(size?.width);
+    const height = logicalDimension(size?.height);
+    if (width === null && height === null) return;
     const prevWidth = this.measuredWidth;
-    this.measuredWidth = width;
-    if (!this.isDock) {
-      runtime.lastMainWidth = width;
-    }
-    if (!this.isOverlay && !checking()) {
-      const tree = layout();
-      const { mainEntry, dockEntry } = findPairEntries(tree, this.pairId, { includeHidden: true });
-      const dockNow = canUseDock(tree, dockEntry);
-      if (dockEntry && mainEntry && dockNow !== this.lastCanDock) {
-        this.lastCanDock = dockNow;
-        if (readPrefs(this.config).collapsed) {
-          cx.spawn(async (cx) => {
-            await cx.sleep(0);
-            syncLayoutForPrefs(readPrefs(this.config), { pairId: this.pairId });
-            cx.notify();
-          });
-        }
+    const prevHeight = this.measuredHeight;
+    if (width !== null) {
+      this.measuredWidth = width;
+      if (!this.isDock) {
+        runtime.lastMainWidth = width;
       }
     }
-    if (prevWidth === null || Math.abs(prevWidth - width) >= 1) {
+    if (height !== null) {
+      this.measuredHeight = height;
+    }
+    this.maybeSyncDockTransition(cx);
+    const widthChanged = width !== null && (prevWidth === null || Math.abs(prevWidth - width) >= 1);
+    const heightChanged = height !== null && (prevHeight === null || Math.abs(prevHeight - height) >= 1);
+    if (widthChanged || heightChanged) {
       cx.notify();
     }
   }
@@ -821,7 +865,10 @@ export default class AgentLimits extends View {
 
   triggerRefresh(providerId, cx) {
     if (checking()) return;
-    if (runtime.owner && this.sidebarHostActive()) {
+    if (!this.isOverlay && (!runtime.owner || runtime.owner.closed)) {
+      this.claimOwnership(cx);
+    }
+    if (runtime.owner && !runtime.owner.closed && (!this.isOverlay || this.sidebarHostActive())) {
       runtime.owner.enqueueWork({
         kind: "refresh",
         provider: providerId ?? "all",
@@ -843,14 +890,14 @@ export default class AgentLimits extends View {
       kind: "popup",
       width: 420,
       height: 520,
-      props: { detail: true, config: this.config, pairId: this.pairId },
+      props: { detail: true, config: this.config },
     });
   }
 
   updatePrefs(patch, { forceSync = false } = {}) {
     if (checking()) return;
     const tree = layout();
-    const { mainEntry } = findPairEntries(tree, this.pairId, { includeHidden: true });
+    const { mainEntry } = findBlocks(tree);
 
     // Standalone dock without a main block cannot expand or collapse.
     const effectivePatch = { ...patch };
@@ -872,8 +919,11 @@ export default class AgentLimits extends View {
     if (changed) {
       setShared(PREFS_KEY, nextSaved);
     }
-    const resizeExpanded = after.view !== before.view || after.primaryOnly !== before.primaryOnly;
-    syncLayoutForPrefs(after, { pairId: this.pairId, resizeExpanded });
+    const expandingFromCollapsed = before.collapsed && !after.collapsed;
+    const resizeExpanded = after.view !== before.view
+      || after.primaryOnly !== before.primaryOnly
+      || expandingFromCollapsed;
+    syncLayoutForPrefs(after, { resizeExpanded });
   }
 
   renderSpinner(id, size, color, bgColor) {
@@ -1469,29 +1519,28 @@ export default class AgentLimits extends View {
     const summary = this.summarizeProviders(rc, { primaryOnly: false });
     const detected = state.detected;
     const showLabel = effectiveWidth >= 195;
-    const useMiniBars = isBars && (effectiveWidth < 235 || summary.items.length > 3);
-    const useAggregate = summary.items.length > 0 && effectiveWidth < (showLabel ? 175 : 130) && summary.items.length > 3;
+    const neededPctWidth = (showLabel ? 70 : 28)
+      + (summary.anyWarning ? 9 : 0)
+      + 18
+      + summary.items.length * 48
+      + Math.max(0, summary.items.length - 1) * 7;
+    const useMiniBars = isBars && effectiveWidth < Math.max(summary.items.length >= 3 ? 252 : 0, neededPctWidth);
 
-    let rightContent;
-    if (!summary.items.length) {
-      rightContent = [
-        !detected.length && !this.isDetectedReady() && !checking()
-          ? this.renderSpinner("al-folded-detect", 11, t.dim, t.chrome)
-          : div().text_size(10.5).text_color(t.dim).child("–"),
-      ];
-    } else if (useAggregate) {
-      rightContent = [this.renderAggregateIndicator(summary, rc, { idPrefix: "al-folded-agg", ringSize: 13 })];
-    } else {
-      rightContent = summary.items.map((item) =>
-        this.renderCompactProviderBadge(item, rc, {
-          idPrefix: "al-folded",
-          barStyle: useMiniBars ? "mini" : "pct",
-          ringSize: 13,
-          iconSize: 11,
-          gap: 3,
-        }),
-      );
-    }
+    const rightContent = summary.items.length
+      ? summary.items.map((item) =>
+          this.renderCompactProviderBadge(item, rc, {
+            idPrefix: "al-folded",
+            barStyle: useMiniBars ? "mini" : "pct",
+            ringSize: 13,
+            iconSize: 11,
+            gap: 3,
+          }),
+        )
+      : [
+          !detected.length && !this.isDetectedReady() && !checking()
+            ? this.renderSpinner("al-folded-detect", 11, t.dim, t.chrome)
+            : div().text_size(10.5).text_color(t.dim).child("–"),
+        ];
 
     return h_flex()
       .id("al-folded")
@@ -1547,9 +1596,11 @@ export default class AgentLimits extends View {
     const isBars = prefs.view === "bars";
     const summary = this.summarizeProviders(rc, { primaryOnly: false });
     const detected = state.detected;
-    const { mainEntry, dockEntry } = findPairEntries(layout(), this.pairId, { includeHidden: true });
+    const { mainEntry, dockEntry } = findBlocks(layout());
     const canExpand = Boolean(mainEntry?.node?.id);
     const dockWidth = this.measuredWidth ?? dockEntry?.node?.size?.px ?? DEFAULT_DOCK_PX;
+    const dockHeight = this.measuredHeight ?? dockEntry?.parent?.size?.px ?? dockEntry?.node?.size?.px ?? 69;
+    const isCompactHeight = dockHeight <= COMPACT_DOCK_MAX_HEIGHT;
     const itemWidth = isBars ? 18 : 26;
     const neededWidth = summary.items.length * itemWidth
       + Math.max(0, summary.items.length - 1) * 4
@@ -1578,6 +1629,59 @@ export default class AgentLimits extends View {
       );
     }
 
+    const summaryEl = h_flex()
+      .id("al-dock-summary")
+      .relative()
+      .h(24)
+      .px(3)
+      .gap(4)
+      .rounded(7)
+      .flex_none()
+      .items_center()
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .tooltip(summary.tooltip)
+      .on_click(() => this.openDetail())
+      .children(badgeChildren)
+      .when(summary.anyWarning, (el) =>
+        el.child(div().absolute().top(2).right(2).size(5).rounded_full().bg(t.working)),
+      );
+
+    const expandEl = div()
+      .id("al-dock-expand")
+      .size(20)
+      .flex()
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .rounded(6)
+      .cursor_pointer()
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip("Expand limits")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.updatePrefs({ collapsed: false }, { forceSync: true });
+      })
+      .child(svg("mods/agent-limits/chevron-up.svg").size(11).flex_none());
+
+    if (isCompactHeight) {
+      return h_flex()
+        .id("al-dock")
+        .size_full()
+        .bg(t.chrome)
+        .border_t(1)
+        .border_color(t.border)
+        .pl(2)
+        .pr(6)
+        .items_center()
+        .justify_end()
+        .gap(2)
+        .on_size_change((size, cx) => this.handleSizeChange(size, cx))
+        .child(summaryEl)
+        .when(canExpand, (el) => el.child(expandEl));
+    }
+
     return v_flex()
       .id("al-dock")
       .size_full()
@@ -1595,50 +1699,12 @@ export default class AgentLimits extends View {
           .items_center()
           .justify_end()
           .gap(2)
-          .child(
-            h_flex()
-              .id("al-dock-summary")
-              .relative()
-              .h(24)
-              .px(3)
-              .gap(4)
-              .rounded(7)
-              .flex_none()
-              .items_center()
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
-              .tooltip(summary.tooltip)
-              .on_click(() => this.openDetail())
-              .children(badgeChildren)
-              .when(summary.anyWarning, (el) =>
-                el.child(div().absolute().top(2).right(2).size(5).rounded_full().bg(t.working)),
-              ),
-          )
-          .when(canExpand, (el) =>
-            el.child(
-              div()
-                .id("al-dock-expand")
-                .size(20)
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .rounded(6)
-                .cursor_pointer()
-                .text_color(t.dim)
-                .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                .tooltip("Expand limits")
-                .on_click((_e, cx) => {
-                  cx.stop_propagation();
-                  this.updatePrefs({ collapsed: false }, { forceSync: true });
-                })
-                .child(svg("mods/agent-limits/chevron-up.svg").size(11).flex_none()),
-            ),
-          ),
+          .child(summaryEl)
+          .when(canExpand, (el) => el.child(expandEl)),
       );
   }
 
-  renderSidebarCollapsed(rc) {
+  renderSidebarRail(rc) {
     const { t, prefs } = rc;
     const isBars = prefs.view === "bars";
 
@@ -1966,7 +2032,7 @@ export default class AgentLimits extends View {
                 ),
               ),
           )
-          .when(Boolean(findPairEntries(layout(), this.pairId, { includeHidden: true }).mainEntry), (el) =>
+          .when(Boolean(findBlocks(layout()).mainEntry), (el) =>
             el.child(
               h_flex()
                 .items_center()
@@ -2063,24 +2129,11 @@ export default class AgentLimits extends View {
     const prefs = readPrefs(this.config);
 
     if (!this.isOverlay && !checking()) {
-      if (!runtime.owner) {
+      if (!runtime.owner || runtime.owner.closed) {
         this.claimOwnership(cx);
       }
       runtime.owner.observeVisibleRender(window()?.visible !== false, state.detected);
-
-      const tree = layout();
-      const { mainEntry, dockEntry } = findPairEntries(tree, this.pairId, { includeHidden: true });
-      const dockNow = canUseDock(tree, dockEntry);
-      if (dockEntry && mainEntry && dockNow !== this.lastCanDock) {
-        this.lastCanDock = dockNow;
-        if (prefs.collapsed) {
-          cx.spawn(async (cx) => {
-            await cx.sleep(0);
-            syncLayoutForPrefs(readPrefs(this.config), { pairId: this.pairId });
-            cx.notify();
-          });
-        }
-      }
+      this.maybeSyncDockTransition(cx, prefs);
     }
 
     const rc = { t, state, now, prefs };
@@ -2094,7 +2147,7 @@ export default class AgentLimits extends View {
 
     const effectiveWidth = this.measuredWidth ?? availableSidebarWidth(layout());
     if (effectiveWidth < 160) {
-      return this.renderSidebarCollapsed(rc);
+      return this.renderSidebarRail(rc);
     }
     if (prefs.collapsed) {
       return this.renderSidebarFolded(rc, effectiveWidth);
