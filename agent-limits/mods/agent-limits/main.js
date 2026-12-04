@@ -5,10 +5,12 @@ import {
   checking,
   closeOverlay,
   layout,
+  nextCommand,
   openOverlay,
   props,
   run,
   setShared,
+  settings,
   shared,
   terminals,
   theme,
@@ -32,15 +34,35 @@ import {
 } from "./providers.js";
 
 const STATE_KEY = "agent-limits.state";
-const HOST_KEY = "agent-limits.host";
-const CMD_KEY = "agent-limits.command";
 const PREFS_KEY = "agent-limits.prefs";
 
 const TURN_DEBOUNCE_MS = 15000;
 const AUTO_COOLDOWN_MS = 60000;
 const STALE_REFRESH_LOCK_MS = 65000;
 const DEFAULT_BARS_PX = 152;
+const DEFAULT_RINGS_PRIMARY_PX = 96;
+const DEFAULT_RINGS_ALL_PX = 118;
+const COLLAPSED_PX = 28;
+const DEFAULT_DOCK_PX = 128;
+const MIN_FOOTER_SIBLING_PX = 136;
+const TOGGLE_DEDUPE_MS = 80;
 const STALE_FALLBACK = "Last refresh failed; showing cached limits";
+
+const AUTO_HEIGHTS = new Set([
+  DEFAULT_BARS_PX,
+  DEFAULT_RINGS_PRIMARY_PX,
+  DEFAULT_RINGS_ALL_PX,
+  COLLAPSED_PX,
+]);
+
+// Per-build in-memory coordination shared across copies (reset on hot reload).
+const runtime = {
+  owner: null,
+  instances: new Set(),
+  detectedReady: false,
+  lastToggleAt: 0,
+  lastMainWidth: null,
+};
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -51,20 +73,73 @@ function findNode(node, id) {
   return null;
 }
 
-function findSidebarBlock(node, includeHidden = false) {
-  if (!node || typeof node !== "object") return null;
-  if (node.type === "block" && node.content?.mod === "agent-limits" && (includeHidden || !node.hidden)) {
-    return node;
+function collectAgentLimitsEntries(node, parent = null, ancestorHidden = false, out = []) {
+  if (!node || typeof node !== "object") return out;
+  const selfHidden = ancestorHidden || Boolean(node.hidden);
+  if (node.type === "block" && node.content?.mod === "agent-limits") {
+    const blockProps = node.content?.props ?? {};
+    out.push({
+      node,
+      parent,
+      dock: Boolean(blockProps.dock),
+      pairId: typeof blockProps.pairId === "string" && blockProps.pairId ? blockProps.pairId : null,
+      effectivelyVisible: !selfHidden,
+    });
   }
+  const activeChildId = node.type === "stack" ? node.active : null;
   for (const child of node.children ?? []) {
-    const found = findSidebarBlock(child, includeHidden);
-    if (found) return found;
+    const childHidden = selfHidden || (Boolean(activeChildId) && child?.id !== activeChildId);
+    collectAgentLimitsEntries(child, node, childHidden, out);
   }
-  return null;
+  return out;
 }
 
-function hasSidebarBlock(node) {
-  return Boolean(findSidebarBlock(node, false));
+function findPairEntries(tree, pairId = null, { includeHidden = true } = {}) {
+  const all = collectAgentLimitsEntries(tree);
+  const filtered = all.filter((entry) => includeHidden || entry.effectivelyVisible);
+  let pool;
+  if (pairId) {
+    pool = filtered.filter((entry) => entry.pairId === pairId);
+  } else {
+    const unpaired = filtered.filter((entry) => entry.pairId === null);
+    pool = unpaired.length ? unpaired : filtered;
+  }
+  const mainEntry = pool.find((entry) => !entry.dock && entry.effectivelyVisible)
+    ?? pool.find((entry) => !entry.dock)
+    ?? null;
+  const dockEntry = pool.find((entry) => entry.dock && entry.effectivelyVisible)
+    ?? pool.find((entry) => entry.dock)
+    ?? null;
+  return { mainEntry, dockEntry };
+}
+
+function hasVisibleHostBlock(tree) {
+  return collectAgentLimitsEntries(tree).some((entry) => entry.effectivelyVisible);
+}
+
+function isVerticalParent(parent) {
+  return !parent || parent.type === "column";
+}
+
+function availableSidebarWidth(tree) {
+  const sidebarPx = findNode(tree, "sidebar")?.size?.px;
+  if (typeof sidebarPx === "number" && Number.isFinite(sidebarPx)) return sidebarPx;
+  if (typeof runtime.lastMainWidth === "number" && Number.isFinite(runtime.lastMainWidth)) {
+    return runtime.lastMainWidth;
+  }
+  return Infinity;
+}
+
+function canUseDock(tree, dockEntry) {
+  if (!dockEntry?.node?.id) return false;
+  const dockPx = typeof dockEntry.node.size?.px === "number" ? dockEntry.node.size.px : DEFAULT_DOCK_PX;
+  return availableSidebarWidth(tree) >= dockPx + MIN_FOOTER_SIBLING_PX;
+}
+
+function logicalWidth(size) {
+  if (!size || typeof size.width !== "number" || !Number.isFinite(size.width)) return null;
+  const zoom = Number(settings()?.zoom);
+  return zoom > 0 ? size.width / zoom : size.width;
 }
 
 function hexLuminance(color) {
@@ -102,7 +177,33 @@ function spinnerToneAndOpacity(fgColor, bgColor) {
   return { tone: "black", opacity };
 }
 
-const isNarrowSidebar = () => (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+function sanitizeSavedSize(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (typeof raw.weight === "number" && Number.isFinite(raw.weight) && raw.weight > 0) {
+    return { weight: raw.weight };
+  }
+  if (typeof raw.px === "number" && Number.isFinite(raw.px) && raw.px > 0) {
+    return { px: raw.px };
+  }
+  return null;
+}
+
+function isStandardAutoSize(size) {
+  return Boolean(
+    size
+    && typeof size.px === "number"
+    && !("weight" in size)
+    && AUTO_HEIGHTS.has(size.px),
+  );
+}
+
+function sizesEqual(a, b) {
+  if (!a || !b) return false;
+  if (typeof a.weight === "number" || typeof b.weight === "number") {
+    return a.weight === b.weight;
+  }
+  return a.px === b.px;
+}
 
 function emptyState() {
   return { version: 1, detected: [], providers: {} };
@@ -132,6 +233,9 @@ function readRawPrefs() {
   const saved = {};
   if (raw.view === "bars" || raw.view === "rings") saved.view = raw.view;
   if (typeof raw.primaryOnly === "boolean") saved.primaryOnly = raw.primaryOnly;
+  if (typeof raw.collapsed === "boolean") saved.collapsed = raw.collapsed;
+  const expandedSize = sanitizeSavedSize(raw.expandedSize);
+  if (expandedSize) saved.expandedSize = expandedSize;
   return saved;
 }
 
@@ -139,6 +243,7 @@ function resolvePrefs(config, saved) {
   return {
     view: saved.view ?? config.view,
     primaryOnly: saved.primaryOnly ?? config.primaryOnly,
+    collapsed: saved.collapsed ?? config.collapsed,
   };
 }
 
@@ -146,9 +251,65 @@ function readPrefs(config) {
   return resolvePrefs(config, readRawPrefs());
 }
 
-function sidebarHeightForPrefs(prefs) {
+function defaultExpandedPx(prefs) {
   if (prefs.view === "bars") return DEFAULT_BARS_PX;
-  return prefs.primaryOnly ? 96 : 118;
+  return prefs.primaryOnly ? DEFAULT_RINGS_PRIMARY_PX : DEFAULT_RINGS_ALL_PX;
+}
+
+function applyMainBlockHeight(mainEntry, prefs, { resizeExpanded = false } = {}) {
+  const mainBlock = mainEntry?.node;
+  if (!mainBlock?.id || !isVerticalParent(mainEntry.parent)) return;
+
+  const raw = readRawPrefs();
+  if (prefs.collapsed) {
+    const currentSize = sanitizeSavedSize(mainBlock.size);
+    if (currentSize && !isStandardAutoSize(currentSize) && !raw.expandedSize) {
+      setShared(PREFS_KEY, { ...raw, expandedSize: currentSize });
+    }
+    if (mainBlock.size?.px !== COLLAPSED_PX) {
+      run("layout.resize", { id: mainBlock.id, px: COLLAPSED_PX });
+    }
+    return;
+  }
+
+  if (raw.expandedSize) {
+    if (!sizesEqual(mainBlock.size, raw.expandedSize)) {
+      run("layout.resize", { id: mainBlock.id, ...raw.expandedSize });
+    }
+    const { expandedSize: _drop, ...rest } = raw;
+    setShared(PREFS_KEY, rest);
+    return;
+  }
+
+  const targetPx = defaultExpandedPx(prefs);
+  const canAutoResize = mainBlock.size?.px === COLLAPSED_PX
+    || (resizeExpanded && (!mainBlock.size || isStandardAutoSize(mainBlock.size)));
+  if (canAutoResize && mainBlock.size?.px !== targetPx) {
+    run("layout.resize", { id: mainBlock.id, px: targetPx });
+  }
+}
+
+function syncLayoutForPrefs(prefs, { pairId = null, resizeExpanded = false } = {}) {
+  const tree = layout();
+  const { mainEntry, dockEntry } = findPairEntries(tree, pairId, { includeHidden: true });
+
+  if (mainEntry?.node?.id && dockEntry?.node?.id) {
+    const useDock = prefs.collapsed && canUseDock(tree, dockEntry);
+    if (useDock) {
+      if (dockEntry.node.hidden) run("layout.show", { id: dockEntry.node.id });
+      if (!mainEntry.node.hidden) run("layout.hide", { id: mainEntry.node.id });
+      return;
+    }
+
+    if (mainEntry.node.hidden) run("layout.show", { id: mainEntry.node.id });
+    applyMainBlockHeight(mainEntry, prefs, { resizeExpanded });
+    if (!dockEntry.node.hidden) run("layout.hide", { id: dockEntry.node.id });
+    return;
+  }
+
+  if (mainEntry?.node?.id) {
+    applyMainBlockHeight(mainEntry, prefs, { resizeExpanded });
+  }
 }
 
 function isStandardBucketGroup(buckets) {
@@ -184,262 +345,212 @@ export default class AgentLimits extends View {
   init(_props, cx) {
     const p = props() ?? {};
     this.isOverlay = Boolean(p.detail || p.overlay);
-    const sidebarProps = this.isOverlay && !p.config
-      ? (findSidebarBlock(layout(), true)?.content?.props ?? null)
+    this.isDock = !this.isOverlay && Boolean(p.dock);
+    this.pairId = typeof p.pairId === "string" && p.pairId ? p.pairId : null;
+    const tree = layout();
+    const { mainEntry, dockEntry } = findPairEntries(tree, this.pairId, { includeHidden: true });
+    const inheritedProps = (this.isOverlay || this.isDock) && !p.config
+      ? (mainEntry?.node?.content?.props ?? (this.isOverlay ? dockEntry?.node?.content?.props : null) ?? null)
       : null;
-    this.config = resolveConfig(p.config ?? (sidebarProps ? { ...sidebarProps, ...p } : p));
-    this.hostId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    this.config = resolveConfig(p.config ?? (inheritedProps ? { ...inheritedProps, ...p } : p));
     this.inFlight = new Set();
     this.debounceTokens = {};
     this.lastAutoAt = {};
     this.prevTerminals = null;
     this.claudeWatch = null;
+    this.claudeWatchStarting = false;
     this.wasVisible = true;
-    this.lastCommandId = shared(CMD_KEY)?.id ?? null;
-    this.detectedReady = false;
+    this.measuredWidth = null;
+    this.lastCanDock = canUseDock(tree, dockEntry);
+    this.localDetectedReady = false;
+    this.workQueue = [];
+    this.workWake = null;
+    this.ownerGeneration = 0;
 
     if (checking()) return;
 
     if (this.isOverlay) {
       cx.timer.every(30000, (cx) => cx.notify());
-      // If opened from the Command Palette in a layout without the sidebar block, fetch directly.
+      // If opened from the Command Palette without a live visible host, fetch directly.
       if (!this.sidebarHostActive()) {
         cx.spawn((cx) => this.bootstrap(cx, false));
       }
       return;
     }
 
-    setShared(HOST_KEY, this.hostId);
-    this.clearStaleRefreshFlags();
-    const initialPrefs = readPrefs(this.config);
-    const sidebarBlock = findSidebarBlock(layout(), true);
-    if (initialPrefs.view === "rings" && sidebarBlock?.id && sidebarBlock.size?.px === DEFAULT_BARS_PX) {
-      run("layout.resize", { id: sidebarBlock.id, px: sidebarHeightForPrefs(initialPrefs) });
+    runtime.instances.add(this);
+    this.startCommandLoop(cx);
+    if (!runtime.owner) {
+      this.claimOwnership(cx);
     }
-    cx.spawn((cx) => this.bootstrap(cx, true));
-    cx.timer.every(60000, (cx) => this.onTick(cx));
+
+    const initialPrefs = readPrefs(this.config);
+    const migrateLegacyBarsHeight = initialPrefs.view === "rings"
+      && !initialPrefs.collapsed
+      && mainEntry?.node?.size?.px === DEFAULT_BARS_PX;
+    cx.spawn(async (cx) => {
+      await cx.sleep(0);
+      syncLayoutForPrefs(readPrefs(this.config), {
+        pairId: this.pairId,
+        resizeExpanded: migrateLegacyBarsHeight,
+      });
+      cx.notify();
+    });
+  }
+
+  claimOwnership(cx) {
+    runtime.owner = this;
+    this.ownerGeneration += 1;
+    const generation = this.ownerGeneration;
+    this.clearStaleRefreshFlags();
+    this.startWorkerLoop(cx, generation);
+    cx.spawn((cx) => this.bootstrap(cx, true, generation));
+    cx.timer.every(60000, (cx) => this.onTick(cx, generation));
+  }
+
+  isActiveOwner(generation = this.ownerGeneration) {
+    return runtime.owner === this && this.ownerGeneration === generation;
+  }
+
+  enqueueWork(req) {
+    if (req.kind === "refresh") {
+      const target = req.provider ?? "all";
+      const dup = this.workQueue.some((item) => item.kind === "refresh" && (item.provider === "all" || item.provider === target));
+      if (dup) return;
+      if (target === "all") {
+        this.workQueue = this.workQueue.filter((item) => item.kind !== "refresh");
+      }
+    } else if (req.kind === "refreshStale") {
+      if (this.workQueue.some((item) => item.kind === "refreshStale")) return;
+    } else if (req.kind === "turnRefresh") {
+      if (this.workQueue.some((item) => item.kind === "turnRefresh" && item.provider === req.provider)) return;
+    }
+    this.workQueue.push(req);
+    if (this.workWake) {
+      const wake = this.workWake;
+      this.workWake = null;
+      wake();
+    }
+  }
+
+  nextWorkItem() {
+    if (this.workQueue.length) {
+      return Promise.resolve(this.workQueue.shift());
+    }
+    return new Promise((resolve) => {
+      this.workWake = () => resolve(this.workQueue.shift() ?? null);
+    });
+  }
+
+  startWorkerLoop(cx, generation) {
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const req = await this.nextWorkItem();
+        await cx.sleep(0);
+        if (!this.isActiveOwner(generation)) return;
+        if (!req) continue;
+        if (req.kind === "refresh") {
+          if (!req.provider || req.provider === "all") {
+            cx.spawn((cx) => this.refreshAll(cx, req.manual !== false, generation));
+          } else {
+            cx.spawn((cx) => this.refreshProvider(req.provider, cx, { manual: req.manual !== false, generation }));
+          }
+        } else if (req.kind === "refreshStale") {
+          cx.spawn((cx) => this.refreshStale(cx, generation));
+        } else if (req.kind === "turnRefresh") {
+          this.scheduleTurnRefresh(req.provider, cx, generation);
+        }
+      }
+    });
+  }
+
+  startCommandLoop(cx) {
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const cmd = await nextCommand();
+        await cx.sleep(0);
+        if (cmd === "toggle") {
+          const now = Date.now();
+          if (now - runtime.lastToggleAt < TOGGLE_DEDUPE_MS) continue;
+          runtime.lastToggleAt = now;
+          const prefs = readPrefs(this.config);
+          this.updatePrefs({ collapsed: !prefs.collapsed }, { forceSync: true });
+        } else if (cmd === "collapse") {
+          this.updatePrefs({ collapsed: true }, { forceSync: true });
+        } else if (cmd === "expand") {
+          this.updatePrefs({ collapsed: false }, { forceSync: true });
+        } else if (cmd === "refresh") {
+          this.triggerRefresh("all", cx);
+        }
+        cx.notify();
+      }
+    });
   }
 
   close() {
+    this.ownerGeneration += 1;
+    this.claudeWatchStarting = false;
     if (this.claudeWatch) {
       try { this.claudeWatch.cancel(); } catch { /* ignore */ }
       this.claudeWatch = null;
     }
-    if (!this.isOverlay && !checking() && shared(HOST_KEY) === this.hostId) {
-      setShared(HOST_KEY, null);
+    if (!this.isOverlay) {
+      runtime.instances.delete(this);
+      if (runtime.owner === this) {
+        runtime.owner = null;
+        if (this.workWake) {
+          const wake = this.workWake;
+          this.workWake = null;
+          wake();
+        }
+      }
     }
   }
 
   sidebarHostActive() {
-    return Boolean(shared(HOST_KEY)) && hasSidebarBlock(layout());
+    return Boolean(runtime.owner) && hasVisibleHostBlock(layout());
   }
 
-  mutateState(updater) {
-    const current = readState();
-    const next = {
-      version: 1,
-      detected: [...current.detected],
-      providers: { ...current.providers },
-    };
-    updater(next);
-    setShared(STATE_KEY, next);
-    return next;
+  isDetectedReady() {
+    return Boolean(runtime.owner ? runtime.detectedReady : this.localDetectedReady);
   }
 
-  clearStaleRefreshFlags() {
-    const current = readState();
-    let changed = false;
-    const providers = { ...current.providers };
-    for (const [id, entry] of Object.entries(providers)) {
-      if (entry?.refreshing) {
-        providers[id] = { ...entry, refreshing: false, refreshingAt: null };
-        changed = true;
-      }
+  handleSizeChange(size, cx) {
+    const width = logicalWidth(size);
+    if (width === null) return;
+    const prevWidth = this.measuredWidth;
+    this.measuredWidth = width;
+    if (!this.isDock) {
+      runtime.lastMainWidth = width;
     }
-    if (changed) {
-      setShared(STATE_KEY, { ...current, providers });
-    }
-  }
-
-  async bootstrap(cx, startWatchers) {
-    const detected = await detectProviders(this.config);
-    this.detectedReady = true;
-    const state = this.mutateState((s) => {
-      s.detected = detected;
-    });
-
-    const now = Date.now();
-    const tasks = [];
-    for (const id of detected) {
-      const provider = PROVIDERS[id];
-      const entry = state.providers[id];
-      if (id === "claude") {
-        tasks.push(this.refreshProvider("claude", cx, { manual: true }));
-        if (startWatchers) this.startClaudeWatch(cx);
-        continue;
-      }
-      const age = entry?.snapshot?.updatedAt ? now - entry.snapshot.updatedAt : Infinity;
-      if (provider.pollable && age >= this.config.pollMs) {
-        tasks.push(this.refreshProvider(id, cx, { manual: false }));
-      }
-    }
-    await Promise.all(tasks);
-    cx.notify();
-  }
-
-  startClaudeWatch(cx) {
-    if (this.claudeWatch) return;
-    cx.spawn(async (cx) => {
-      await PROVIDERS.claude.ensureWatchDir(this.config);
-      const dir = dirname(this.config.claudeSnapshotPath);
-      for (;;) {
-        const watch = watchFolder(dir);
-        this.claudeWatch = watch;
-        let changed;
-        try {
-          changed = await watch;
-        } catch {
-          this.claudeWatch = null;
-          return;
+    if (!this.isOverlay && !checking()) {
+      const tree = layout();
+      const { mainEntry, dockEntry } = findPairEntries(tree, this.pairId, { includeHidden: true });
+      const dockNow = canUseDock(tree, dockEntry);
+      if (dockEntry && mainEntry && dockNow !== this.lastCanDock) {
+        this.lastCanDock = dockNow;
+        if (readPrefs(this.config).collapsed) {
+          cx.spawn(async (cx) => {
+            await cx.sleep(0);
+            syncLayoutForPrefs(readPrefs(this.config), { pairId: this.pairId });
+            cx.notify();
+          });
         }
-        if (!changed || !changed.length) {
-          this.claudeWatch = null;
-          return;
-        }
-        await this.refreshProvider("claude", cx, { manual: true });
-      }
-    });
-  }
-
-  onTick(cx) {
-    if (window()?.visible === false) {
-      this.wasVisible = false;
-      return;
-    }
-    cx.spawn((cx) => this.refreshStale(cx));
-    cx.notify();
-  }
-
-  async refreshStale(cx) {
-    const state = readState();
-    const detected = state.detected.length ? state.detected : await detectProviders(this.config);
-    if (!state.detected.length && detected.length) {
-      this.mutateState((s) => { s.detected = detected; });
-    }
-    const now = Date.now();
-    const tasks = [];
-    for (const id of detected) {
-      const provider = PROVIDERS[id];
-      if (!provider) continue;
-      if (!provider.pollable) {
-        tasks.push(this.refreshProvider(id, cx, { manual: false }));
-        continue;
-      }
-      const entry = state.providers[id];
-      const lastGood = entry?.snapshot?.updatedAt ?? 0;
-      const lastTry = entry?.lastAttemptAt ?? 0;
-      const stale = now - lastGood >= this.config.pollMs;
-      const cooled = now - lastTry >= this.config.pollMs;
-      if (stale && cooled) {
-        tasks.push(this.refreshProvider(id, cx, { manual: false }));
       }
     }
-    await Promise.all(tasks);
-  }
-
-  async refreshAll(cx, manual = true) {
-    const state = readState();
-    const detected = await detectProviders(this.config);
-    this.detectedReady = true;
-    this.mutateState((s) => { s.detected = detected; });
-    if (detected.includes("claude") && !this.isOverlay && !this.claudeWatch) {
-      this.startClaudeWatch(cx);
-    }
-    const targets = detected.length ? detected : state.detected;
-    await Promise.all(targets.map((id) => this.refreshProvider(id, cx, { manual })));
-  }
-
-  async refreshProvider(id, cx, { manual = false } = {}) {
-    const provider = PROVIDERS[id];
-    if (!provider) return;
-    if (this.inFlight.has(id)) return;
-
-    const now = Date.now();
-    if (!manual && provider.pollable) {
-      const prevAuto = this.lastAutoAt[id] ?? 0;
-      if (now - prevAuto < AUTO_COOLDOWN_MS) return;
-      this.lastAutoAt[id] = now;
-    }
-
-    this.inFlight.add(id);
-    this.mutateState((s) => {
-      const prev = s.providers[id] ?? {};
-      s.providers[id] = { ...prev, refreshing: true, refreshingAt: now };
-    });
-
-    try {
-      const outcome = await provider.fetch(this.config);
-      const finishedAt = Date.now();
-      this.mutateState((s) => {
-        const prev = s.providers[id] ?? {};
-        if (outcome.status === "ok") {
-          s.providers[id] = {
-            status: "ok",
-            snapshot: outcome.snapshot,
-            error: null,
-            setupMessage: null,
-            setupDetail: null,
-            lastAttemptAt: finishedAt,
-            refreshing: false,
-            refreshingAt: null,
-          };
-        } else {
-          s.providers[id] = {
-            ...prev,
-            status: "setup",
-            error: null,
-            setupMessage: outcome.message || "Setup needed",
-            setupDetail: outcome.detail || null,
-            lastAttemptAt: finishedAt,
-            refreshing: false,
-            refreshingAt: null,
-          };
-        }
-      });
-    } catch (err) {
-      const finishedAt = Date.now();
-      const message = err?.message || `Could not read ${provider.name} limits.`;
-      this.mutateState((s) => {
-        const prev = s.providers[id] ?? {};
-        s.providers[id] = {
-          ...prev,
-          status: prev.snapshot ? "stale" : "error",
-          error: message,
-          lastAttemptAt: finishedAt,
-          refreshing: false,
-          refreshingAt: null,
-        };
-      });
-    } finally {
-      this.inFlight.delete(id);
+    if (prevWidth === null || Math.abs(prevWidth - width) >= 1) {
       cx.notify();
     }
   }
 
-  scheduleTurnRefresh(providerId, cx) {
-    const provider = PROVIDERS[providerId];
-    if (!provider?.pollable) return;
-    const token = (this.debounceTokens[providerId] ?? 0) + 1;
-    this.debounceTokens[providerId] = token;
-    cx.spawn(async (cx) => {
-      await cx.sleep(TURN_DEBOUNCE_MS);
-      if (this.debounceTokens[providerId] !== token) return;
-      if (window()?.visible === false) return;
-      await this.refreshProvider(providerId, cx, { manual: false });
-    });
-  }
+  observeVisibleRender(visible, detected) {
+    if (visible && !this.wasVisible) {
+      this.wasVisible = true;
+      this.enqueueWork({ kind: "refreshStale" });
+    } else if (!visible) {
+      this.wasVisible = false;
+    }
 
-  watchAgentTurns(cx, detected) {
     const prev = this.prevTerminals;
     const current = new Map();
     const triggered = new Set();
@@ -471,33 +582,250 @@ export default class AgentLimits extends View {
 
     this.prevTerminals = current;
     for (const id of triggered) {
-      this.scheduleTurnRefresh(id, cx);
+      this.enqueueWork({ kind: "turnRefresh", provider: id });
     }
   }
 
-  handleCommand(cmd, cx) {
-    if (!cmd || cmd.action !== "refresh") return;
-    if (cmd.provider === "all" || !cmd.provider) {
-      cx.spawn(async (cx) => {
-        await cx.sleep(0);
-        await this.refreshAll(cx, true);
-      });
-    } else if (PROVIDERS[cmd.provider]) {
-      const target = cmd.provider;
-      cx.spawn(async (cx) => {
-        await cx.sleep(0);
-        await this.refreshProvider(target, cx, { manual: true });
-      });
+  mutateState(updater) {
+    const current = readState();
+    const next = {
+      version: 1,
+      detected: [...current.detected],
+      providers: { ...current.providers },
+    };
+    updater(next);
+    setShared(STATE_KEY, next);
+    return next;
+  }
+
+  clearStaleRefreshFlags() {
+    const current = readState();
+    let changed = false;
+    const providers = { ...current.providers };
+    for (const [id, entry] of Object.entries(providers)) {
+      if (entry?.refreshing) {
+        providers[id] = { ...entry, refreshing: false, refreshingAt: null };
+        changed = true;
+      }
     }
+    if (changed) {
+      setShared(STATE_KEY, { ...current, providers });
+    }
+  }
+
+  async bootstrap(cx, startWatchers, generation = this.ownerGeneration) {
+    const detected = await detectProviders(this.config);
+    if (!this.isOverlay && !this.isActiveOwner(generation)) return;
+    if (this.isOverlay) {
+      this.localDetectedReady = true;
+    } else {
+      runtime.detectedReady = true;
+    }
+    const state = this.mutateState((s) => {
+      s.detected = detected;
+    });
+
+    const now = Date.now();
+    const tasks = [];
+    for (const id of detected) {
+      const provider = PROVIDERS[id];
+      const entry = state.providers[id];
+      if (id === "claude") {
+        tasks.push(this.refreshProvider("claude", cx, { manual: true, generation }));
+        if (startWatchers) this.startClaudeWatch(cx, generation);
+        continue;
+      }
+      const age = entry?.snapshot?.updatedAt ? now - entry.snapshot.updatedAt : Infinity;
+      if (provider.pollable && age >= this.config.pollMs) {
+        tasks.push(this.refreshProvider(id, cx, { manual: false, generation }));
+      }
+    }
+    await Promise.all(tasks);
+    cx.notify();
+  }
+
+  startClaudeWatch(cx, generation = this.ownerGeneration) {
+    if (this.claudeWatch || this.claudeWatchStarting) return;
+    if (!this.isActiveOwner(generation)) return;
+    this.claudeWatchStarting = true;
+    cx.spawn(async (cx) => {
+      try {
+        await PROVIDERS.claude.ensureWatchDir(this.config);
+        if (!this.isActiveOwner(generation)) return;
+        const dir = dirname(this.config.claudeSnapshotPath);
+        for (;;) {
+          const watch = watchFolder(dir);
+          this.claudeWatch = watch;
+          let changed;
+          try {
+            changed = await watch;
+          } catch {
+            return;
+          } finally {
+            if (this.claudeWatch === watch) this.claudeWatch = null;
+          }
+          if (!this.isActiveOwner(generation)) return;
+          if (!changed || !changed.length) return;
+          await this.refreshProvider("claude", cx, { manual: true, generation });
+        }
+      } finally {
+        this.claudeWatchStarting = false;
+      }
+    });
+  }
+
+  onTick(cx, generation = this.ownerGeneration) {
+    if (!this.isActiveOwner(generation)) return;
+    if (window()?.visible === false) {
+      this.wasVisible = false;
+      return;
+    }
+    this.enqueueWork({ kind: "refreshStale" });
+    cx.notify();
+  }
+
+  async refreshStale(cx, generation = this.ownerGeneration) {
+    if (!this.isOverlay && !this.isActiveOwner(generation)) return;
+    const state = readState();
+    const detected = state.detected.length ? state.detected : await detectProviders(this.config);
+    if (!this.isOverlay && !this.isActiveOwner(generation)) return;
+    if (!state.detected.length) {
+      if (this.isOverlay) this.localDetectedReady = true;
+      else runtime.detectedReady = true;
+      if (detected.length) {
+        this.mutateState((s) => { s.detected = detected; });
+      }
+    }
+    const now = Date.now();
+    const tasks = [];
+    for (const id of detected) {
+      const provider = PROVIDERS[id];
+      if (!provider) continue;
+      if (!provider.pollable) {
+        tasks.push(this.refreshProvider(id, cx, { manual: false, generation }));
+        continue;
+      }
+      const entry = state.providers[id];
+      const lastGood = entry?.snapshot?.updatedAt ?? 0;
+      const lastTry = entry?.lastAttemptAt ?? 0;
+      const stale = now - lastGood >= this.config.pollMs;
+      const cooled = now - lastTry >= this.config.pollMs;
+      if (stale && cooled) {
+        tasks.push(this.refreshProvider(id, cx, { manual: false, generation }));
+      }
+    }
+    await Promise.all(tasks);
+  }
+
+  async refreshAll(cx, manual = true, generation = this.ownerGeneration) {
+    if (!this.isOverlay && !this.isActiveOwner(generation)) return;
+    const state = readState();
+    const detected = await detectProviders(this.config);
+    if (!this.isOverlay && !this.isActiveOwner(generation)) return;
+    if (this.isOverlay) {
+      this.localDetectedReady = true;
+    } else {
+      runtime.detectedReady = true;
+    }
+    this.mutateState((s) => { s.detected = detected; });
+    if (detected.includes("claude") && !this.isOverlay) {
+      this.startClaudeWatch(cx, generation);
+    }
+    const targets = detected.length ? detected : state.detected;
+    await Promise.all(targets.map((id) => this.refreshProvider(id, cx, { manual, generation })));
+  }
+
+  async refreshProvider(id, cx, { manual = false, generation = this.ownerGeneration } = {}) {
+    const provider = PROVIDERS[id];
+    if (!provider) return;
+    if (!this.isOverlay && !this.isActiveOwner(generation)) return;
+    if (this.inFlight.has(id)) return;
+
+    const now = Date.now();
+    if (!manual && provider.pollable) {
+      const prevAuto = this.lastAutoAt[id] ?? 0;
+      if (now - prevAuto < AUTO_COOLDOWN_MS) return;
+      this.lastAutoAt[id] = now;
+    }
+
+    this.inFlight.add(id);
+    this.mutateState((s) => {
+      const prev = s.providers[id] ?? {};
+      s.providers[id] = { ...prev, refreshing: true, refreshingAt: now };
+    });
+
+    try {
+      const outcome = await provider.fetch(this.config);
+      if (!this.isOverlay && !this.isActiveOwner(generation)) return;
+      const finishedAt = Date.now();
+      this.mutateState((s) => {
+        const prev = s.providers[id] ?? {};
+        if (outcome.status === "ok") {
+          s.providers[id] = {
+            status: "ok",
+            snapshot: outcome.snapshot,
+            error: null,
+            setupMessage: null,
+            setupDetail: null,
+            lastAttemptAt: finishedAt,
+            refreshing: false,
+            refreshingAt: null,
+          };
+        } else {
+          s.providers[id] = {
+            ...prev,
+            status: "setup",
+            error: null,
+            setupMessage: outcome.message || "Setup needed",
+            setupDetail: outcome.detail || null,
+            lastAttemptAt: finishedAt,
+            refreshing: false,
+            refreshingAt: null,
+          };
+        }
+      });
+    } catch (err) {
+      if (!this.isOverlay && !this.isActiveOwner(generation)) return;
+      const finishedAt = Date.now();
+      const message = err?.message || `Could not read ${provider.name} limits.`;
+      this.mutateState((s) => {
+        const prev = s.providers[id] ?? {};
+        s.providers[id] = {
+          ...prev,
+          status: prev.snapshot ? "stale" : "error",
+          error: message,
+          lastAttemptAt: finishedAt,
+          refreshing: false,
+          refreshingAt: null,
+        };
+      });
+    } finally {
+      this.inFlight.delete(id);
+      cx.notify();
+    }
+  }
+
+  scheduleTurnRefresh(providerId, cx, generation = this.ownerGeneration) {
+    const provider = PROVIDERS[providerId];
+    if (!provider?.pollable) return;
+    const token = (this.debounceTokens[providerId] ?? 0) + 1;
+    this.debounceTokens[providerId] = token;
+    cx.spawn(async (cx) => {
+      await cx.sleep(TURN_DEBOUNCE_MS);
+      if (!this.isActiveOwner(generation)) return;
+      if (this.debounceTokens[providerId] !== token) return;
+      if (window()?.visible === false) return;
+      await this.refreshProvider(providerId, cx, { manual: false, generation });
+    });
   }
 
   triggerRefresh(providerId, cx) {
     if (checking()) return;
-    if (this.isOverlay && this.sidebarHostActive()) {
-      setShared(CMD_KEY, {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        action: "refresh",
+    if (runtime.owner && this.sidebarHostActive()) {
+      runtime.owner.enqueueWork({
+        kind: "refresh",
         provider: providerId ?? "all",
+        manual: true,
       });
       return;
     }
@@ -515,24 +843,37 @@ export default class AgentLimits extends View {
       kind: "popup",
       width: 420,
       height: 520,
-      props: { detail: true, config: this.config },
+      props: { detail: true, config: this.config, pairId: this.pairId },
     });
   }
 
-  updatePrefs(patch) {
+  updatePrefs(patch, { forceSync = false } = {}) {
     if (checking()) return;
+    const tree = layout();
+    const { mainEntry } = findPairEntries(tree, this.pairId, { includeHidden: true });
+
+    // Standalone dock without a main block cannot expand or collapse.
+    const effectivePatch = { ...patch };
+    if (!mainEntry && typeof effectivePatch.collapsed === "boolean") {
+      delete effectivePatch.collapsed;
+    }
+
     const raw = readRawPrefs();
     const before = resolvePrefs(this.config, raw);
-    const nextSaved = { ...raw, ...patch };
+    const nextSaved = { ...raw, ...effectivePatch };
     const after = resolvePrefs(this.config, nextSaved);
-    if (after.view === before.view && after.primaryOnly === before.primaryOnly) {
+    const changed = after.view !== before.view
+      || after.primaryOnly !== before.primaryOnly
+      || after.collapsed !== before.collapsed;
+
+    if (!changed && !forceSync) {
       return;
     }
-    setShared(PREFS_KEY, nextSaved);
-    const block = findSidebarBlock(layout(), true);
-    if (block?.id) {
-      run("layout.resize", { id: block.id, px: sidebarHeightForPrefs(after) });
+    if (changed) {
+      setShared(PREFS_KEY, nextSaved);
     }
+    const resizeExpanded = after.view !== before.view || after.primaryOnly !== before.primaryOnly;
+    syncLayoutForPrefs(after, { pairId: this.pairId, resizeExpanded });
   }
 
   renderSpinner(id, size, color, bgColor) {
@@ -791,35 +1132,67 @@ export default class AgentLimits extends View {
       );
   }
 
-  renderSidebarHeader(rc, { anyRefreshing, anyWarning, useRingGrid }) {
+  renderHeaderCollapseButton(isBars, t) {
+    const btnSize = isBars ? 18 : 16;
+    const iconSize = isBars ? 11 : 10;
+    return div()
+      .id("al-collapse")
+      .size(btnSize)
+      .flex()
+      .items_center()
+      .justify_center()
+      .rounded(4)
+      .cursor_pointer()
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip("Collapse limits")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.updatePrefs({ collapsed: true }, { forceSync: true });
+      })
+      .child(svg("mods/agent-limits/chevron-down.svg").size(iconSize).flex_none());
+  }
+
+  renderSidebarHeader(rc, { anyRefreshing, anyWarning, useRingGrid, hideTitle = false }) {
     const { t, prefs } = rc;
     const isBars = prefs.view === "bars";
+    const collapseBtn = this.renderHeaderCollapseButton(isBars, t);
     const titleEl = h_flex()
       .id("al-title")
       .gap(5)
       .items_center()
       .cursor_pointer()
       .on_click(() => this.openDetail())
-      .child(div().text_size(isBars ? 11.5 : 10.5).font_medium().text_color(t.dim).child("Limits"))
+      .when(!hideTitle, (el) =>
+        el.child(div().text_size(isBars ? 11.5 : 10.5).font_medium().text_color(t.dim).child("Limits")),
+      )
       .when(anyWarning, (el) => el.child(div().size(5).rounded_full().bg(t.working)));
     const refreshBtn = this.renderHeaderRefreshButton(anyRefreshing, isBars, t);
 
     if (isBars) {
       return h_flex()
         .h(26)
-        .px(16)
+        .pl(12)
+        .pr(16)
         .pt(6)
         .pb(2)
         .flex_none()
         .items_center()
         .justify_between()
-        .child(titleEl)
+        .child(
+          h_flex()
+            .items_center()
+            .gap(4)
+            .child(collapseBtn)
+            .child(titleEl),
+        )
         .child(refreshBtn);
     }
 
     return h_flex()
       .h(22)
-      .px(14)
+      .pl(10)
+      .pr(14)
       .pt(4)
       .pb(1)
       .flex_none()
@@ -830,8 +1203,9 @@ export default class AgentLimits extends View {
           .flex_1()
           .min_w(0)
           .items_center()
-          .gap(4)
-          .child(titleEl)
+          .gap(3)
+          .child(collapseBtn)
+          .when(!hideTitle || anyWarning, (el) => el.child(titleEl))
           .child(refreshBtn),
       )
       .when(useRingGrid, (el) =>
@@ -846,7 +1220,7 @@ export default class AgentLimits extends View {
       );
   }
 
-  renderSidebarExpanded(rc) {
+  renderSidebarExpanded(rc, effectiveWidth) {
     const { t, state, now, prefs } = rc;
     const isBars = prefs.view === "bars";
     const detected = state.detected;
@@ -863,6 +1237,7 @@ export default class AgentLimits extends View {
     });
     const visibleGroups = entries.flatMap((e) => e.groups);
     const useRingGrid = !isBars && visibleGroups.length > 0 && visibleGroups.every((g) => isStandardBucketGroup(g.buckets));
+    const hideTitle = useRingGrid && effectiveWidth < 210;
 
     const rows = [];
     const emptyTextSize = isBars ? 11.5 : 11;
@@ -877,7 +1252,7 @@ export default class AgentLimits extends View {
           .text_color(t.dim)
           .child("Agent limits preview"),
       );
-    } else if (!detected.length && !this.detectedReady) {
+    } else if (!detected.length && !this.isDetectedReady()) {
       rows.push(
         h_flex()
           .px(6)
@@ -920,13 +1295,15 @@ export default class AgentLimits extends View {
     }
 
     return v_flex()
+      .id("al-expanded")
       .size_full()
       .min_h(0)
       .bg(t.chrome)
       .border_t(1)
       .border_color(t.border)
       .text_size(12)
-      .child(this.renderSidebarHeader(rc, { anyRefreshing, anyWarning, useRingGrid }))
+      .on_size_change((size, cx) => this.handleSizeChange(size, cx))
+      .child(this.renderSidebarHeader(rc, { anyRefreshing, anyWarning, useRingGrid, hideTitle }))
       .child(
         v_flex()
           .id("al-body")
@@ -941,63 +1318,369 @@ export default class AgentLimits extends View {
       );
   }
 
-  renderSidebarCollapsed(rc) {
-    const { t, state, now, prefs } = rc;
+  summarizeProviders(rc, { primaryOnly = false } = {}) {
+    const { state, now } = rc;
     const detected = state.detected;
-    const summaryLines = [];
     const items = [];
-    const isBars = prefs.view === "bars";
+    const tooltipLines = [];
+    let anyRefreshing = false;
+    let anyWarning = false;
+    let overallWorst = null;
 
     for (const id of detected) {
       const provider = PROVIDERS[id];
       const entry = state.providers[id] ?? {};
       const refreshing = isEntryRefreshing(entry, now);
-      const groups = selectSidebarGroups(id, entry.snapshot, prefs.primaryOnly);
-      const worst = worstFraction(groups);
+      const stale = entry.status === "stale";
+      const error = entry.status === "error";
+      const setup = entry.status === "setup";
+      if (refreshing) anyRefreshing = true;
+      if (error || stale) anyWarning = true;
 
-      let indicator;
+      const groups = selectSidebarGroups(id, entry.snapshot, primaryOnly);
+      const worst = worstFraction(groups);
+      if (worst !== null && (overallWorst === null || worst < overallWorst)) {
+        overallWorst = worst;
+      }
+
+      let line;
       if (worst !== null) {
-        if (isBars) {
-          const health = quotaHealth(worst, this.config);
-          const color = health === "healthy" ? t.muted : healthColor(health, t, "bars");
-          indicator = div().text_size(10.5).font_medium().text_color(color).child(formatPercent(worst));
-        } else {
-          indicator = this.progressRing(worst, 14, t);
-        }
         const parts = groups.map((g) => {
           const bStr = g.buckets.map((b) => `${b.label} ${formatPercent(b.remaining)}`).join(", ");
           return `${g.shortName}: ${bStr}`;
         });
-        summaryLines.push(`${provider.name} — ${parts.join(" · ")}`);
+        line = `${provider.name} — ${parts.join(" · ")}`;
+        if (stale) {
+          line += ` (stale: ${entry.error || STALE_FALLBACK})`;
+        } else if (setup) {
+          line += ` (${entry.setupMessage || "Setup needed"})`;
+        }
+        if (refreshing) {
+          line += " · refreshing…";
+        }
       } else if (refreshing) {
-        indicator = isBars
-          ? div().text_size(10.5).text_color(t.dim).child("…")
-          : this.renderSpinner(`al-rail-spin-${id}`, 12, t.dim, t.chrome);
-        summaryLines.push(`${provider.name} — Refreshing…`);
-      } else if (entry.status === "error") {
-        indicator = div().text_size(10.5).font_semibold().text_color(t.working).child("!");
-        summaryLines.push(`${provider.name} — ${entry.error || "Unavailable"}`);
-      } else if (entry.status === "setup") {
-        indicator = div().text_size(10.5).text_color(t.dim).child("–");
-        summaryLines.push(`${provider.name} — ${entry.setupMessage || "Setup needed"}`);
+        line = `${provider.name} — Refreshing…`;
+      } else if (error) {
+        line = `${provider.name} — ${entry.error || "Unavailable"}`;
+      } else if (setup) {
+        line = `${provider.name} — ${entry.setupMessage || "Setup needed"}`;
       } else {
-        indicator = div().text_size(10.5).text_color(t.dim).child("–");
+        line = `${provider.name} — Waiting…`;
       }
+      tooltipLines.push(line);
 
-      items.push(
-        h_flex()
-          .id(`al-rail-${id}`)
-          .h(isBars ? 22 : 20)
-          .px(4)
-          .gap(4)
-          .rounded(6)
-          .items_center()
-          .justify_center()
-          .hover((s) => s.bg(t.hover))
-          .child(image(provider.icon).w(isBars ? 13 : 12).h(isBars ? 13 : 12).flex_none())
-          .child(indicator),
+      items.push({
+        id,
+        provider,
+        entry,
+        groups,
+        worst,
+        refreshing,
+        stale,
+        error,
+        setup,
+      });
+    }
+
+    return {
+      items,
+      tooltip: tooltipLines.join("\n") || "Agent limits",
+      anyRefreshing,
+      anyWarning,
+      overallWorst,
+    };
+  }
+
+  renderCompactProviderBadge(item, rc, { idPrefix, barStyle = "pct", ringSize = 13, iconSize = 11, gap = 3 }) {
+    const { t, prefs } = rc;
+    const isBars = prefs.view === "bars";
+
+    if (isBars && barStyle === "mini") {
+      let lower;
+      if (item.worst !== null) {
+        lower = this.progressBar(item.worst, 3, t, true);
+      } else if (item.refreshing) {
+        lower = this.renderSpinner(`${idPrefix}-spin-${item.id}`, 8, t.dim, t.chrome);
+      } else if (item.error) {
+        lower = div().text_size(8.5).font_semibold().text_color(t.working).child("!");
+      } else {
+        lower = div().w(14).h(3).rounded_full().bg(t.raised);
+      }
+      return v_flex()
+        .id(`${idPrefix}-${item.id}`)
+        .w(18)
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(2)
+        .child(image(item.provider.icon).w(iconSize).h(iconSize).flex_none())
+        .child(lower);
+    }
+
+    let indicator;
+    if (item.worst !== null) {
+      if (isBars) {
+        const health = quotaHealth(item.worst, this.config);
+        const color = health === "healthy" ? t.muted : healthColor(health, t, "bars");
+        indicator = div().whitespace_nowrap().text_size(10.5).font_medium().text_color(color).child(formatPercent(item.worst));
+      } else {
+        indicator = this.progressRing(item.worst, ringSize, t);
+      }
+    } else if (item.refreshing) {
+      indicator = this.renderSpinner(`${idPrefix}-spin-${item.id}`, 11, t.dim, t.chrome);
+    } else if (item.error) {
+      indicator = div().text_size(10.5).font_semibold().text_color(t.working).child("!");
+    } else {
+      indicator = div().text_size(10.5).text_color(t.dim).child("–");
+    }
+
+    return h_flex()
+      .id(`${idPrefix}-${item.id}`)
+      .flex_none()
+      .items_center()
+      .gap(gap)
+      .child(image(item.provider.icon).w(iconSize).h(iconSize).flex_none())
+      .child(indicator);
+  }
+
+  renderAggregateIndicator(summary, rc, { idPrefix, ringSize = 14 }) {
+    const { t, prefs } = rc;
+    const isBars = prefs.view === "bars";
+    if (summary.overallWorst !== null) {
+      if (isBars) {
+        const health = quotaHealth(summary.overallWorst, this.config);
+        const color = health === "healthy" ? t.muted : healthColor(health, t, "bars");
+        return div().whitespace_nowrap().text_size(10.5).font_medium().text_color(color).child(formatPercent(summary.overallWorst));
+      }
+      return this.progressRing(summary.overallWorst, ringSize, t);
+    }
+    if (summary.anyRefreshing) {
+      return this.renderSpinner(`${idPrefix}-spin`, 12, t.dim, t.chrome);
+    }
+    if (summary.anyWarning) {
+      return div().text_size(10.5).font_semibold().text_color(t.working).child("!");
+    }
+    return div().text_size(10.5).text_color(t.dim).child("–");
+  }
+
+  renderSidebarFolded(rc, effectiveWidth) {
+    const { t, state, prefs } = rc;
+    const isBars = prefs.view === "bars";
+    const summary = this.summarizeProviders(rc, { primaryOnly: false });
+    const detected = state.detected;
+    const showLabel = effectiveWidth >= 195;
+    const useMiniBars = isBars && (effectiveWidth < 235 || summary.items.length > 3);
+    const useAggregate = summary.items.length > 0 && effectiveWidth < (showLabel ? 175 : 130) && summary.items.length > 3;
+
+    let rightContent;
+    if (!summary.items.length) {
+      rightContent = [
+        !detected.length && !this.isDetectedReady() && !checking()
+          ? this.renderSpinner("al-folded-detect", 11, t.dim, t.chrome)
+          : div().text_size(10.5).text_color(t.dim).child("–"),
+      ];
+    } else if (useAggregate) {
+      rightContent = [this.renderAggregateIndicator(summary, rc, { idPrefix: "al-folded-agg", ringSize: 13 })];
+    } else {
+      rightContent = summary.items.map((item) =>
+        this.renderCompactProviderBadge(item, rc, {
+          idPrefix: "al-folded",
+          barStyle: useMiniBars ? "mini" : "pct",
+          ringSize: 13,
+          iconSize: 11,
+          gap: 3,
+        }),
       );
     }
+
+    return h_flex()
+      .id("al-folded")
+      .size_full()
+      .bg(t.chrome)
+      .border_t(1)
+      .border_color(t.border)
+      .px(8)
+      .gap(4)
+      .items_center()
+      .on_size_change((size, cx) => this.handleSizeChange(size, cx))
+      .child(
+        h_flex()
+          .id("al-expand")
+          .h(20)
+          .px(4)
+          .gap(4)
+          .rounded(5)
+          .flex_none()
+          .items_center()
+          .cursor_pointer()
+          .text_color(t.dim)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip("Expand limits")
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.updatePrefs({ collapsed: false }, { forceSync: true });
+          })
+          .child(svg("mods/agent-limits/chevron-right.svg").size(11).flex_none())
+          .when(showLabel, (el) => el.child(div().text_size(11).font_medium().child("Limits")))
+          .when(summary.anyWarning, (el) => el.child(div().size(5).rounded_full().bg(t.working))),
+      )
+      .child(div().flex_1().min_w(0))
+      .child(
+        h_flex()
+          .id("al-folded-summary")
+          .h(20)
+          .px(4)
+          .gap(useMiniBars ? 6 : 7)
+          .rounded(5)
+          .flex_none()
+          .items_center()
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .tooltip(summary.tooltip)
+          .on_click(() => this.openDetail())
+          .children(rightContent),
+      );
+  }
+
+  renderDock(rc) {
+    const { t, state, prefs } = rc;
+    const isBars = prefs.view === "bars";
+    const summary = this.summarizeProviders(rc, { primaryOnly: false });
+    const detected = state.detected;
+    const { mainEntry, dockEntry } = findPairEntries(layout(), this.pairId, { includeHidden: true });
+    const canExpand = Boolean(mainEntry?.node?.id);
+    const dockWidth = this.measuredWidth ?? dockEntry?.node?.size?.px ?? DEFAULT_DOCK_PX;
+    const itemWidth = isBars ? 18 : 26;
+    const neededWidth = summary.items.length * itemWidth
+      + Math.max(0, summary.items.length - 1) * 4
+      + (canExpand ? 22 : 0)
+      + 16;
+    const useAggregate = summary.items.length > 0 && dockWidth < neededWidth;
+
+    let badgeChildren;
+    if (!summary.items.length) {
+      badgeChildren = [
+        !detected.length && !this.isDetectedReady() && !checking()
+          ? this.renderSpinner("al-dock-detect", 11, t.dim, t.chrome)
+          : div().text_size(11).text_color(t.dim).child(dockWidth < 68 ? "–" : "Limits"),
+      ];
+    } else if (useAggregate) {
+      badgeChildren = [this.renderAggregateIndicator(summary, rc, { idPrefix: "al-dock-agg", ringSize: 14 })];
+    } else {
+      badgeChildren = summary.items.map((item) =>
+        this.renderCompactProviderBadge(item, rc, {
+          idPrefix: "al-dock",
+          barStyle: "mini",
+          ringSize: 13,
+          iconSize: 11,
+          gap: 2,
+        }),
+      );
+    }
+
+    return v_flex()
+      .id("al-dock")
+      .size_full()
+      .bg(t.chrome)
+      .border_t(1)
+      .border_color(t.border)
+      .pl(2)
+      .pr(6)
+      .pt(4)
+      .on_size_change((size, cx) => this.handleSizeChange(size, cx))
+      .child(
+        h_flex()
+          .h(28)
+          .w_full()
+          .items_center()
+          .justify_end()
+          .gap(2)
+          .child(
+            h_flex()
+              .id("al-dock-summary")
+              .relative()
+              .h(24)
+              .px(3)
+              .gap(4)
+              .rounded(7)
+              .flex_none()
+              .items_center()
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover))
+              .tooltip(summary.tooltip)
+              .on_click(() => this.openDetail())
+              .children(badgeChildren)
+              .when(summary.anyWarning, (el) =>
+                el.child(div().absolute().top(2).right(2).size(5).rounded_full().bg(t.working)),
+              ),
+          )
+          .when(canExpand, (el) =>
+            el.child(
+              div()
+                .id("al-dock-expand")
+                .size(20)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(6)
+                .cursor_pointer()
+                .text_color(t.dim)
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .tooltip("Expand limits")
+                .on_click((_e, cx) => {
+                  cx.stop_propagation();
+                  this.updatePrefs({ collapsed: false }, { forceSync: true });
+                })
+                .child(svg("mods/agent-limits/chevron-up.svg").size(11).flex_none()),
+            ),
+          ),
+      );
+  }
+
+  renderSidebarCollapsed(rc) {
+    const { t, prefs } = rc;
+    const isBars = prefs.view === "bars";
+
+    if (prefs.collapsed) {
+      const summary = this.summarizeProviders(rc, { primaryOnly: false });
+      const compactEl = this.renderAggregateIndicator(summary, rc, { idPrefix: "al-rail-mini", ringSize: 15 });
+
+      return h_flex()
+        .id("al-rail")
+        .relative()
+        .size_full()
+        .bg(t.chrome)
+        .border_t(1)
+        .border_color(t.border)
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .tooltip(summary.tooltip)
+        .on_size_change((size, cx) => this.handleSizeChange(size, cx))
+        .on_click(() => this.openDetail())
+        .child(compactEl)
+        .when(summary.anyWarning && summary.overallWorst !== null, (el) =>
+          el.child(div().absolute().top(4).right(6).size(5).rounded_full().bg(t.working)),
+        );
+    }
+
+    const summary = this.summarizeProviders(rc, { primaryOnly: prefs.primaryOnly });
+    const items = summary.items.map((item) =>
+      this.renderCompactProviderBadge(item, rc, {
+        idPrefix: "al-rail",
+        barStyle: "pct",
+        ringSize: 14,
+        iconSize: isBars ? 13 : 12,
+        gap: 4,
+      })
+        .h(isBars ? 22 : 20)
+        .px(4)
+        .rounded(6)
+        .justify_center()
+        .hover((s) => s.bg(t.hover)),
+    );
 
     if (!items.length) {
       items.push(div().text_size(10.5).text_color(t.dim).child("–"));
@@ -1015,7 +1698,8 @@ export default class AgentLimits extends View {
       .items_center()
       .justify_center()
       .cursor_pointer()
-      .tooltip(summaryLines.join("\n") || "Agent limits")
+      .tooltip(summary.tooltip)
+      .on_size_change((size, cx) => this.handleSizeChange(size, cx))
       .on_click(() => this.openDetail())
       .children(items);
   }
@@ -1282,23 +1966,32 @@ export default class AgentLimits extends View {
                 ),
               ),
           )
-          .child(
-            h_flex()
-              .items_center()
-              .gap(6)
-              .child(div().text_size(11).text_color(t.dim).child("Sidebar"))
-              .child(
-                this.renderSegmented(
-                  "al-groups",
-                  [
-                    { key: "all", value: false, label: "All" },
-                    { key: "primary", value: true, label: "Primary" },
-                  ],
-                  prefs.primaryOnly,
-                  (primaryOnly) => this.updatePrefs({ primaryOnly }),
-                  t,
+          .when(Boolean(findPairEntries(layout(), this.pairId, { includeHidden: true }).mainEntry), (el) =>
+            el.child(
+              h_flex()
+                .items_center()
+                .gap(6)
+                .child(div().text_size(11).text_color(t.dim).child("Sidebar"))
+                .child(
+                  this.renderSegmented(
+                    "al-groups",
+                    [
+                      { key: "all", value: "all", label: "All" },
+                      { key: "primary", value: "primary", label: "Primary" },
+                      { key: "compact", value: "compact", label: "Compact" },
+                    ],
+                    prefs.collapsed ? "compact" : (prefs.primaryOnly ? "primary" : "all"),
+                    (mode) => {
+                      if (mode === "compact") {
+                        this.updatePrefs({ collapsed: true }, { forceSync: true });
+                      } else {
+                        this.updatePrefs({ primaryOnly: mode === "primary", collapsed: false }, { forceSync: true });
+                      }
+                    },
+                    t,
+                  ),
                 ),
-              ),
+            ),
           ),
       )
       .child(
@@ -1367,36 +2060,45 @@ export default class AgentLimits extends View {
     const t = theme();
     const state = readState();
     const now = Date.now();
+    const prefs = readPrefs(this.config);
 
     if (!this.isOverlay && !checking()) {
-      const visible = window()?.visible !== false;
-      if (visible && !this.wasVisible) {
-        this.wasVisible = true;
-        cx.spawn(async (cx) => {
-          await cx.sleep(0);
-          await this.refreshStale(cx);
-        });
-      } else if (!visible) {
-        this.wasVisible = false;
+      if (!runtime.owner) {
+        this.claimOwnership(cx);
       }
+      runtime.owner.observeVisibleRender(window()?.visible !== false, state.detected);
 
-      const cmd = shared(CMD_KEY);
-      if (cmd?.id && cmd.id !== this.lastCommandId) {
-        this.lastCommandId = cmd.id;
-        this.handleCommand(cmd, cx);
+      const tree = layout();
+      const { mainEntry, dockEntry } = findPairEntries(tree, this.pairId, { includeHidden: true });
+      const dockNow = canUseDock(tree, dockEntry);
+      if (dockEntry && mainEntry && dockNow !== this.lastCanDock) {
+        this.lastCanDock = dockNow;
+        if (prefs.collapsed) {
+          cx.spawn(async (cx) => {
+            await cx.sleep(0);
+            syncLayoutForPrefs(readPrefs(this.config), { pairId: this.pairId });
+            cx.notify();
+          });
+        }
       }
-
-      this.watchAgentTurns(cx, state.detected);
     }
 
-    const rc = { t, state, now, prefs: readPrefs(this.config) };
+    const rc = { t, state, now, prefs };
 
     if (this.isOverlay) {
       return this.renderDetail(rc);
     }
-    if (isNarrowSidebar()) {
+    if (this.isDock) {
+      return this.renderDock(rc);
+    }
+
+    const effectiveWidth = this.measuredWidth ?? availableSidebarWidth(layout());
+    if (effectiveWidth < 160) {
       return this.renderSidebarCollapsed(rc);
     }
-    return this.renderSidebarExpanded(rc);
+    if (prefs.collapsed) {
+      return this.renderSidebarFolded(rc, effectiveWidth);
+    }
+    return this.renderSidebarExpanded(rc, effectiveWidth);
   }
 }

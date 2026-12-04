@@ -8,6 +8,11 @@
       "command": "mod.open",
       "args": { "name": "agent-limits" },
       "words": "quota usage remaining agy antigravity codex claude limits"
+    },
+    {
+      "title": "Toggle Agent limits sidebar",
+      "command": "agent-limits.toggle",
+      "words": "collapse expand fold compact hide quota limits"
     }
   ]
 }

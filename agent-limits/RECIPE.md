@@ -9,8 +9,8 @@ Track remaining usage quotas for installed coding agent CLIs right above the **S
 - **Expanded sidebar (`>= 160 px` wide, default `152 px` block height):** Sits directly above `sidebar-footer` on `t.chrome` with a `1 px` `t.border` top divider. A `26 px` header shows **Limits** on the left (with a `5 px` `t.working` dot if any provider is stale or errored) and a `refresh.svg` button on the right (animated 60 Hz or 120 Hz WebP ring while refreshing in the active window, falling back to `workspace-chrome/spinner.svg` when unfocused). Below it, each detected **Provider**'s **Model Groups** render as clickable rows with the `12 px` provider icon (`icons/antigravity.svg`, `icons/codex.svg`, `icons/claude.svg`), a short group label (`Gemini`, `Claude / GPT`, `Codex`, `Claude`, falling back to raw names), and `4 px` rounded progress bars with right-aligned percentages. Two-bucket groups place `5h` and `7d` side by side; single-bucket groups (such as Codex `prolite`'s weekly window) span the full row width. Rows scroll vertically if more than 3 appear.
 - **Collapsed sidebar rail (`< 160 px` wide):** Stacks one `22 px` centered row per installed provider showing its `13 px` icon and its lowest remaining percentage, tinted by **Quota Health**, with a combined multi-provider hover tooltip.
 - **Quota Health colors & percentages:** Healthy (`> 30%`) fills with `t.muted`, Low (`11–30%`) with `t.working`, and Critical (`<= 10%`) with `t.blocked`. Strictly positive sub-1% values clamp to `<1%` and values below `100%` that round up clamp to `99%`, so only exact `0` reads `0%` and only exact `1` reads `100%`.
-- **Detail overlay (`420 × 520 px` popup on sidebar click, `440 × 520 px` dialog from Command Palette):** Includes a top preference bar to switch **View** (`Bars` / `Rings`) and **Sidebar** (`All` / `Primary`), followed by stacked `t.surface` cards per detected provider showing provider icon, name, optional plan badge (e.g. `prolite`), `Updated Xm ago`, per-provider refresh button, full model group names and descriptions, full-width `5 px` bars (or `22 px` circular progress rings in `Rings` view), live reset countdowns (`Resets in 2h 25m`, `Full — window starts on use` for untouched epoch-zero windows, `Resetting soon` past due), provider extras when present (e.g. Codex free reset credits), and a footer with polling cadence and **Refresh all**.
-- **Optional compact Rings view & Primary-only sidebar mode:** Switching **View** to `Rings` replaces horizontal bars with single-line rows and `15 px` fillable circular progress rings aligned under `5h` / `7d` column headers (falling back to inline window labels if a **Model Group** has non-`5h`/`7d` windows or 3+ **Quota Buckets**), colored with `t.done`, `t.working`, and `t.blocked`, with full reset countdowns in row tooltips and circular rings in the collapsed sidebar rail. Switching **Sidebar** to `Primary` hides secondary **Model Groups** (such as `Claude / GPT` under Antigravity) in the sidebar while keeping every **Model Group** visible in the detail overlay. Toggled choices persist individually in `shared("agent-limits.prefs")` (without shadowing untouched layout `props`) and resize the sidebar block via `layout.resize` (`96 px` for `Rings` + `Primary`, `118 px` for `Rings` + `All`, `152 px` for `Bars`). When configuring `"view": "rings"` directly in layout `props`, set `"size": { "px": 96 }` (or `118` with `"primaryOnly": false`); if left at the default `152 px`, the sidebar auto-adjusts once on startup without overriding custom heights.
+- **Detail overlay (`420 × 520 px` popup on sidebar click, `440 × 520 px` dialog from Command Palette):** Includes a top preference bar to switch **View** (`Bars` / `Rings`) and **Sidebar** (`All` / `Primary` / `Compact`), followed by stacked `t.surface` cards per detected provider showing provider icon, name, optional plan badge (e.g. `prolite`), `Updated Xm ago`, per-provider refresh button, full model group names and descriptions, full-width `5 px` bars (or `22 px` circular progress rings in `Rings` view), live reset countdowns (`Resets in 2h 25m`, `Full — window starts on use` for untouched epoch-zero windows, `Resetting soon` past due), provider extras when present (e.g. Codex free reset credits), and a footer with polling cadence and **Refresh all**.
+- **Optional compact Rings view, Primary-only, & Collapsible Compact mode:** Switching **View** to `Rings` replaces horizontal bars with single-line rows and `15 px` fillable circular progress rings aligned under `5h` / `7d` column headers (falling back to inline window labels if a **Model Group** has non-`5h`/`7d` windows or 3+ **Quota Buckets**), colored with `t.done`, `t.working`, and `t.blocked`, with full reset countdowns in row tooltips and circular rings in the collapsed sidebar rail. Switching **Sidebar** to `Primary` hides secondary **Model Groups** (such as `Claude / GPT` under Antigravity) in the sidebar while keeping every **Model Group** visible in the detail overlay. Switching **Sidebar** to `Compact` — or clicking the header chevron (`▾`) or running `agent-limits.toggle` from the Command Palette — folds the block down to a `28 px` single-row strip (`▸ Limits` on the left to expand back to your prior `All`/`Primary` choice, compact provider indicators on the right showing each provider's lowest remaining quota across all groups, plus a `5 px` `t.working` warning dot when any provider is stale or errored). Toggled choices persist individually in `shared("agent-limits.prefs")` (without shadowing untouched layout `props`), preserve custom user `size` values (including `weight`) across collapse/expand, and resize standard vertical blocks via `layout.resize` (`28 px` for `Compact`, `96 px` for `Rings` + `Primary`, `118 px` for `Rings` + `All`, `152 px` for `Bars`). Layouts with a wide footer (such as `workspace-chrome`'s stacked `Settings` + `Add machine` footer) can optionally add a paired `"dock": true` block beside `sidebar-footer`: when collapsed and wide enough, the main block hides completely (`0 px` above the footer) and the compact indicators + expand chevron (`⌃`) appear beside **Settings**; narrowing the sidebar automatically falls back to the folded strip / narrow rail so the footer is never cramped. When configuring `"view": "rings"` directly in layout `props`, set `"size": { "px": 96 }` (or `118` with `"primaryOnly": false`); if left at the default `152 px`, the sidebar auto-adjusts once on startup without overriding custom heights.
 
 ## How it behaves
 
@@ -50,11 +50,27 @@ Optional layout `props` overrides:
     "refreshHz": 60,
     "view": "bars",
     "primaryOnly": false,
+    "collapsed": false,
     "agyPath": "agy",
     "codexPath": "codex",
     "claudePath": "claude",
     "claudeSnapshotPath": "~/.config/herdr-app/data/agent-limits/claude-limits.json"
   }
+}
+```
+
+Optional paired footer dock (for layouts where `sidebar-footer` leaves horizontal space beside **Settings**): wrap `sidebar-footer` in a `row` with a hidden `"dock": true` sibling block:
+
+```json
+{
+  "id": "sidebar-bottom",
+  "type": "row",
+  "size": { "px": 69 },
+  "resizable": false,
+  "children": [
+    { "id": "sidebar-footer", "type": "block", "size": { "weight": 1 }, "content": { "mod": "workspace-chrome", "props": { "footer": true } } },
+    { "id": "agent-limits-dock", "type": "block", "size": { "px": 128 }, "hidden": true, "content": { "mod": "agent-limits", "props": { "dock": true } } }
+  ]
 }
 ```
 
@@ -77,8 +93,8 @@ If you already run a custom Claude Code statusline script, append it as argument
 
 ### Herdr APIs & files
 
-- Uses `exec`, `knownAgents`, `readTextFile`, `watchFolder`, `terminals`, `layout`, `window`, `theme`, `props`, `run`, `shared`, `setShared`, `openOverlay`, `closeOverlay`, `checking`, `appHome`, and `home` from `"herdr"`, plus `fs/promises` and `path`.
-- Ships `mod.json` (with the `Agent limits` Command Palette entry), `main.js`, `providers.js`, `refresh.svg`, `rings/ring-00.svg`–`ring-50.svg`, `spinner-white-60.webp`, `spinner-white-120.webp`, `spinner-black-60.webp`, `spinner-black-120.webp`, `codex-limits.py`, and `claude-statusline.sh`. Uses Herdr's shipped `icons/antigravity.svg`, `icons/codex.svg`, `icons/claude.svg`, `mods/workspace-chrome/spinner.svg` (unfocused fallback), and `mods/workspace-chrome/x.svg`.
+- Uses `exec`, `knownAgents`, `readTextFile`, `watchFolder`, `terminals`, `layout`, `window`, `theme`, `props`, `run`, `shared`, `setShared`, `settings`, `nextCommand`, `openOverlay`, `closeOverlay`, `checking`, `appHome`, and `home` from `"herdr"`, plus `fs/promises` and `path`.
+- Ships `mod.json` (with the `Agent limits` and `Toggle Agent limits sidebar` Command Palette entries), `main.js`, `providers.js`, `refresh.svg`, `chevron-down.svg`, `chevron-right.svg`, `chevron-up.svg`, `rings/ring-00.svg`–`ring-50.svg`, `spinner-white-60.webp`, `spinner-white-120.webp`, `spinner-black-60.webp`, `spinner-black-120.webp`, `codex-limits.py`, and `claude-statusline.sh`. Uses Herdr's shipped `icons/antigravity.svg`, `icons/codex.svg`, `icons/claude.svg`, `mods/workspace-chrome/spinner.svg` (unfocused fallback), and `mods/workspace-chrome/x.svg`.
 
 ## Watch out
 
