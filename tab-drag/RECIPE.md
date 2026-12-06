@@ -7,12 +7,13 @@ Drag tabs out of Herdr's tab bar and drop them onto another space in the Spaces 
 ## What you see
 
 - **Tab bar (`role: "tabs"`, default):** Matches Herdr 0.1.19's shipped `sheet-tabs` bar (`35 px` tabs in a `46 px` strip, where the active tab joins the rounded terminal sheet with concave `foot-left`/`foot-right` curves and follows full-screen `program_background` colors, plus zoom icon, agent status indicators, close button on the active tab, `+` menu, responsive Files/Changes panel toggles, sidebar restore button when hidden, and window buttons where needed). While dragging a tab, its source tab dims to `opacity 0.45` with a `1 px` `t.accent` border, and an elevated floating ghost pill (`role: "ghost"`) follows the cursor with the tab's icon, title, status indicator, and a live `→ <target>` destination badge when hovering a valid **Drop Target**. Dragging horizontally inside the tab bar paints a `2 px` `t.accent` vertical insertion line on the target edge of the hovered tab.
-- **Spaces sidebar (`role: "spaces"`):** Matches Herdr 0.1.19's shipped `sheet-side` Spaces sidebar (macOS **Search or run** row, `space_marks` color dots or colored letter badges, worktree nesting, git branch/ahead/behind tail, machine headers, right-click `sheet-side` space menu, and compact `< 160 px` rail). Once a dragged tab leaves the tab bar:
-  - The sidebar header switches from `Spaces` to `Move "<tab>"` in `t.accent`.
+- **Spaces sidebar (`role: "spaces"`):** Matches Herdr 0.1.20's shipped `sheet-side` Spaces sidebar by default (macOS **Search or run** row, `space_marks` color dots, colored letter badges, or `none`, worktree nesting, git branch/ahead/behind tail, machine headers with toggleable OS icons, right-click `sheet-side` space menu, right-click machine icon picker, and compact `< 160 px` rail). Pass `"style": "tree"` in `props` to draw rounded `spaces-tree` machine cards with vertical tree guide lines. Once a dragged tab leaves the tab bar:
+  - The sidebar header switches from `Spaces` to `Move "<tab>"` in `t.accent` (falling back to `"Tab"` if unnamed).
   - Valid **Drop Targets** (other spaces on the same machine) highlight on hover with a `1 px` `t.accent` border and translucent `t.accent` fill (`#rrggbb24`).
   - Invalid spaces (the tab's current space and spaces on other machines) dim to `opacity 0.45`.
-  - When the source space has 2 or more tabs, a `+ New space` **Drop Target** appears below the spaces list (and matching `+` buttons highlight in `t.accent` on hover).
-  - In the collapsed sidebar rail (`< 160 px`), compact numbered space tiles and the rail `+` / `+ New space` tiles highlight the same way.
+  - When the source space has 2 or more tabs, a `+ New space` **Drop Target** appears below the spaces list, and hovering the header `+`, a matching machine's `+`, an empty machine's `New space there`, or the bottom `+ New space` zone highlights only that hovered control.
+  - In the collapsed sidebar rail (`< 160 px`), compact space tiles (numbered when `space_marks` is `none`) and the rail `+` / `+ New space` tiles highlight the same way.
+- **Machine OS icons:** Shows monochrome theme-tinted OS icons (`macOS`, `Linux`, `Windows`, `BSD`) on machine headers when `options.os_icons` is enabled (defaults to on when undeclared), falling back to `monitor`/`server`. Right-clicking any machine header or rail icon opens an icon picker popup (`role: "icon-menu"`) to pick **Auto**, set a per-machine override, or toggle **Use OS icons** globally (persisted in `shared("tab-drag.icons")`, with read fallback to `shared("sheet-side-tree.icons")`, and remote probes cached in `localStorage["machines.os"]`).
 
 ## How it behaves
 
@@ -21,7 +22,7 @@ Drag tabs out of Herdr's tab bar and drop them onto another space in the Spaces 
 - **Floating ghost preview (`role: "ghost"`):** When a drag crosses the `6 px` threshold, the tab bar opens a single `1 × 1 px` frameless `window` overlay anchored at `(0, 0)` whose unclipped `absolute()` pill tracks `on_window_mouse_move` natively (`local_position / zoom` offset by `+12 px, +14 px` from the pointer tip so hit-testing underneath is never blocked). The overlay closes on release, `Escape`, or drag cancellation, and self-dismisses if `shared("tab-drag.active")` clears.
 - **Drop on an existing space:** Runs `transfer.py`, which updates the machine's `herdr-app` document in `herdr-core` via `hc connect` (`doc.get`/`doc.set` with up to 6 optimistic-concurrency conflict retries) and updates `herdr.space` and `herdr.tab` labels on every terminal pane inside `tab.root` via `terminal.label`. The moved tab lands at the end of the target space and receives focus (`space.select` + `tab.select`) as soon as Herdr syncs the updated document. Moving the last remaining tab out of a space deletes the emptied source space automatically without killing any processes.
 - **Drop on `+` or empty sidebar area:** When the source space has 2+ tabs, dropping onto the header `+`, the matching machine `+`, or the `+ New space` drop zone immediately creates a new unnamed space on the same machine (`folder` = lead terminal's live `cwd`, falling back to the source space's `folder`), moves the tab into it, and focuses it. Disabled when the source space has only 1 tab.
-- **Remote machines & folded groups:** Works between spaces on the same local or remote machine (`on: machine`). Cross-machine drops are disallowed. Hovering a folded machine header that matches the dragged tab's machine auto-unfolds it after `400 ms`.
+- **Remote machines, OS probing & folded groups:** Works between spaces on the same local or remote machine (`on: machine`). Cross-machine drops are disallowed. Hovering a folded machine header that matches the dragged tab's machine starts a one-shot `400 ms` auto-unfold timer (cancelled on pointer leave, with no extra idle polling). When OS icons are on, local OS comes from `window().platform` and connected remote machines are probed once per session via `uname -s` (with a `cmd /c ver` fallback for Windows); turning OS icons off skips remote OS probes.
 - **Failure handling:** If `herdr-core` is unreachable or a transfer fails, the layout stays unchanged and Herdr posts an error toast via `notify()`.
 
 ## Built from
@@ -47,6 +48,29 @@ Duplicate a shipped layout (such as `main`) before editing. In `~/.config/herdr-
   "size": { "weight": 1 },
   "min": 90,
   "content": { "mod": "tab-drag", "props": { "role": "spaces" } }
+}
+```
+
+To draw `spaces-tree`-style rounded machine cards with vertical guide lines, add `"style": "tree"` to the `spaces` block `props`:
+
+```json
+{
+  "mod": "tab-drag",
+  "props": {
+    "role": "spaces",
+    "style": "tree"
+  }
+}
+```
+
+To toggle machine OS icons from Settings > Look (or hide space marks with `space_marks: "none"`), add `os_icons` to the layout's root `options`:
+
+```json
+"os_icons": {
+  "kind": "switch",
+  "label": "Machine OS icons",
+  "description": "Show each machine's operating system icon instead of monitor/server.",
+  "default": true
 }
 ```
 
@@ -77,7 +101,7 @@ If your layout uses a custom Spaces sidebar mod (such as `spaces-tree`), keep yo
 
 ### Files & Herdr APIs
 
-- Ships `mod.json`, `main.js` (role router), `tabs.js` (adapted from Herdr App 0.1.19 `sheet-tabs`), `spaces.js` (adapted from Herdr App 0.1.19 `sheet-side` Spaces), `sidebar.js` (adapted from Herdr App 0.1.19 `sheet-tabs`/`sheet-side` sidebar helpers), `ghost.js` (cursor-following drag preview pill), `protocol.js` (**Drag Protocol** + transfer runner), and `transfer.py` (zero-dependency Python 3 JSON-RPC client for `hc connect`).
+- Ships `mod.json`, `main.js` (role router), `tabs.js` (adapted from Herdr App `sheet-tabs`), `spaces.js` (adapted from Herdr App 0.1.20 `sheet-side` Spaces with optional `style: "tree"` cards and OS icons), `sidebar.js` (adapted from `sheet-tabs`/`sheet-side` sidebar helpers), `ghost.js` (cursor-following drag preview pill), `icon-menu.js` (right-click machine icon picker popup), `os.js` (OS parsing, probing, caching, overrides, and `os_icons` reconciliation), `hover.js` (pure **Drop Target** and slot hover helpers), `protocol.js` (**Drag Protocol** + transfer runner), `icons/{macos,linux,windows,bsd}.svg` (`NOTICE` lists attributions), and `transfer.py` (zero-dependency Python 3 JSON-RPC client for `hc connect`).
 - Uses `spaces`, `machines`, `panes`, `focused`, `keys`, `run`, `openOverlay`, `closeOverlay`, `exec`, `hc`, `notify`, `theme`, `shared`, `setShared`, `watchFolder`, `window`, `layout`, `layoutOptions`, `settings`, `props`, `appHome`, and `checking` from `"herdr"`, plus `Button`, `Scrollbar`, `ScrollHandle`, `on_window_mouse_move`, `on_window_mouse_up`, `on_hover`, `on_mouse_move`, and `on_key_down` from `gpui-kit` / `gpui-base`.
 - Uses Herdr's shipped assets under `mods/sheet-tabs/`, `mods/workspace-chrome/`, `mods/pane/`, `mods/files/`, `mods/changes/`, `mods/tabs/`, and `frame/welcome/herdr.png`, and opens the shipped `sheet-side` space context menu.
 
@@ -92,6 +116,7 @@ If your layout uses a custom Spaces sidebar mod (such as `spaces-tree`), keep yo
 ## Done when
 
 - `herdr-app check ~/.config/herdr-app/mods/tab-drag` passes with zero errors or warnings.
+- `node --test tab-drag/tests/` passes.
 - `herdr-app status` reports `"errors": []` with the layout active.
 - Dragging a tab inside the tab bar reorders it without breaking single-click selection, double-click rename, or close buttons.
 - Dragging a multi-pane or agent tab onto another space on the same machine moves the entire live tab to the end of the target space and focuses it without restarting processes, updating `herdr.space` labels in `herdr-core`.

@@ -14,11 +14,35 @@
 
 import * as path from "path";
 import { appHome, exec, notify, run, settings, shared, setShared, spaces } from "herdr";
+import {
+  DRAG_ACTIVE_KEY,
+  DRAG_TARGET_KEY,
+  DRAG_THRESHOLD_PX,
+  MACHINE_UNFOLD_MS,
+  canDropNewSpace,
+  canDropOnSpace,
+  dragHeaderLabel,
+  isNewSpaceSlotTargeted,
+  isOutsideDrag,
+  sameDropTarget,
+  sameHoverTarget,
+  toProtocolTarget,
+} from "./hover.js";
 
-export const DRAG_ACTIVE_KEY = "tab-drag.active";
-export const DRAG_TARGET_KEY = "tab-drag.target";
-export const DRAG_THRESHOLD_PX = 6;
-export const MACHINE_UNFOLD_MS = 400;
+export {
+  DRAG_ACTIVE_KEY,
+  DRAG_TARGET_KEY,
+  DRAG_THRESHOLD_PX,
+  MACHINE_UNFOLD_MS,
+  canDropNewSpace,
+  canDropOnSpace,
+  dragHeaderLabel,
+  isNewSpaceSlotTargeted,
+  isOutsideDrag,
+  sameDropTarget,
+  sameHoverTarget,
+  toProtocolTarget,
+};
 
 export function getActiveDrag() {
   const drag = shared(DRAG_ACTIVE_KEY);
@@ -36,14 +60,8 @@ export function getDropTarget(dragId) {
   return target;
 }
 
-export function sameDropTarget(a, b) {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return a.dragId === b.dragId && a.kind === b.kind && a.spaceId === b.spaceId && (a.machine ?? null) === (b.machine ?? null);
-}
-
 export function setDropTarget(target) {
-  const next = target ?? null;
+  const next = toProtocolTarget(target);
   const current = shared(DRAG_TARGET_KEY) ?? null;
   if (sameDropTarget(current, next)) return;
   setShared(DRAG_TARGET_KEY, next);
@@ -52,19 +70,6 @@ export function setDropTarget(target) {
 export function clearDragProtocol() {
   if (shared(DRAG_ACTIVE_KEY) != null) setShared(DRAG_ACTIVE_KEY, null);
   if (shared(DRAG_TARGET_KEY) != null) setShared(DRAG_TARGET_KEY, null);
-}
-
-export function canDropOnSpace(drag, space) {
-  if (!drag || !space) return false;
-  if (space.id === drag.spaceId) return false;
-  return (space.machine ?? null) === (drag.machine ?? null);
-}
-
-export function canDropNewSpace(drag, machine = undefined) {
-  if (!drag) return false;
-  if ((drag.tabCount ?? 0) <= 1) return false;
-  if (machine !== undefined && (machine ?? null) !== (drag.machine ?? null)) return false;
-  return true;
 }
 
 export function scriptPath(modName = "tab-drag") {

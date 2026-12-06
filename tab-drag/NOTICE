@@ -1,0 +1,14 @@
+tab-drag
+Licensed under the Mozilla Public License 2.0 (see LICENSE).
+
+Third-party code and icon assets:
+
+- mods/tab-drag/tabs.js, spaces.js, and sidebar.js adapt Herdr App's shipped
+  sheet-tabs and sheet-side mods (Apache License 2.0). Optional tree card
+  layout geometry in spaces.js matches spaces-tree / sheet-side-tree
+  (Apache License 2.0).
+- mods/tab-drag/icons/macos.svg, linux.svg, and bsd.svg use path geometry from
+  Simple Icons (https://simpleicons.org), CC0 1.0 Universal, optically scaled
+  and centered on a 24x24 viewBox (with the trademark mark omitted from
+  bsd.svg). Brands are their owners' trademarks; trademark rights are not
+  granted by CC0 1.0.
