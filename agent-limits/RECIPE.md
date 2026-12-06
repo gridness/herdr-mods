@@ -20,6 +20,7 @@ Track remaining usage quotas for installed coding agent CLIs right above the **S
 - **Agent-matched turn triggers:** Watches live `terminals()` snapshots. When an `antigravity` or `codex` terminal leaves `working` (or advances `turn` into `done`/`blocked`), schedules a `15 s` debounced refresh for that provider only, bounded by a `60 s` automatic cooldown.
 - **Claude Code reactive bridge:** Watches the directory containing `~/.config/herdr-app/data/agent-limits/claude-limits.json` via `watchFolder()` and refreshes immediately whenever Claude Code's `statusLine` script writes an updated snapshot.
 - **High-refresh loading & refresh spinners:** Every refresh and loading spinner (sidebar header, sidebar loading rows, detail card refresh buttons, detail loading row, and **Refresh all**) renders a native animated WebP ring (`36 × 36 px` lossless, `900 ms` per turn) at `60` fps by default (`54` frames) or `120` fps when `props.refreshHz` is `120` (`108` frames), selecting the white or black WebP variant with theme-derived `.opacity(...)` to match `t.muted` / `t.dim` over `t.chrome` / `t.surface`. When `window()?.active === false`, spinners fall back to Herdr's stock `workspace-chrome/spinner.svg` (`.spin(900)`). Detail overlays opened from the Command Palette inherit the sidebar block's `props` (including `refreshHz`) when present.
+- **Smooth collapse/expand animation:** Clicking the header chevron, toggling via `agent-limits.toggle` / `collapse` / `expand`, or changing `Sidebar` / `View` in the detail overlay eases the vertical block height via `layout.resize` (`260 ms` expand, `220 ms` collapse, `200 ms` expanded height adjustment, paced at `60` or `120` Hz via `props.refreshHz`), rotates the chevron through 12 pre-rotated SVG frames (`0°` to `90°`), crossfades the folded badges and expanded header controls without overlap, clips and fades the body rows cleanly, and supports mid-flight reversal while preserving custom `expandedSize` values. Startup, hidden windows (`window()?.visible === false`), and `"animate": false` apply layout changes immediately.
 - **Passive only:** Never sends Herdr `notify()` toasts.
 
 ## Built from
@@ -51,6 +52,7 @@ Optional layout `props` overrides:
     "view": "bars",
     "primaryOnly": false,
     "collapsed": false,
+    "animate": true,
     "agyPath": "agy",
     "codexPath": "codex",
     "claudePath": "claude",
@@ -101,7 +103,7 @@ If you already run a custom Claude Code statusline script, append it as argument
 ### Herdr APIs & files
 
 - Uses `exec`, `knownAgents`, `readTextFile`, `watchFolder`, `terminals`, `layout`, `window`, `theme`, `props`, `run`, `shared`, `setShared`, `settings`, `nextCommand`, `openOverlay`, `closeOverlay`, `checking`, `appHome`, and `home` from `"herdr"`, plus `fs/promises` and `path`.
-- Ships `mod.json` (with the `Agent limits` and `Toggle Agent limits sidebar` Command Palette entries), `main.js`, `providers.js`, `refresh.svg`, `chevron-down.svg`, `chevron-right.svg`, `chevron-up.svg`, `rings/ring-00.svg`–`ring-50.svg`, `spinner-white-60.webp`, `spinner-white-120.webp`, `spinner-black-60.webp`, `spinner-black-120.webp`, `codex-limits.py`, and `claude-statusline.sh`. Uses Herdr's shipped `icons/antigravity.svg`, `icons/codex.svg`, `icons/claude.svg`, `mods/workspace-chrome/spinner.svg` (unfocused fallback), and `mods/workspace-chrome/x.svg`.
+- Ships `mod.json` (with the `Agent limits` and `Toggle Agent limits sidebar` Command Palette entries), `main.js`, `providers.js`, `refresh.svg`, `chevron-down.svg`, `chevron-right.svg`, `chevron-up.svg`, `chevrons/chevron-01.svg`–`chevron-11.svg`, `rings/ring-00.svg`–`ring-50.svg`, `spinner-white-60.webp`, `spinner-white-120.webp`, `spinner-black-60.webp`, `spinner-black-120.webp`, `codex-limits.py`, and `claude-statusline.sh`. Uses Herdr's shipped `icons/antigravity.svg`, `icons/codex.svg`, `icons/claude.svg`, `mods/workspace-chrome/spinner.svg` (unfocused fallback), and `mods/workspace-chrome/x.svg`.
 
 ## Watch out
 

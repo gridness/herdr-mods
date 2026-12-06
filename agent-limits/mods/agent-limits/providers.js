@@ -43,6 +43,7 @@ export function resolveConfig(rawProps) {
   const view = p.view === "rings" ? "rings" : "bars";
   const primaryOnly = p.primaryOnly === true;
   const collapsed = p.collapsed === true;
+  const animate = p.animate !== false;
 
   const defaultClaudeSnapshot = `${appHome()}/data/agent-limits/claude-limits.json`;
   const rawClaudePath = typeof p.claudeSnapshotPath === "string" && p.claudeSnapshotPath.trim()
@@ -59,6 +60,7 @@ export function resolveConfig(rawProps) {
     view,
     primaryOnly,
     collapsed,
+    animate,
     agyPath: cleanExecutable(p.agyPath),
     codexPath: cleanExecutable(p.codexPath),
     claudePath: cleanExecutable(p.claudePath),

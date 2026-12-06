@@ -47,6 +47,12 @@ const DEFAULT_DOCK_PX = 128;
 const MIN_FOOTER_SIBLING_PX = 136;
 const COMPACT_DOCK_MAX_HEIGHT = 36;
 const CMD_DEDUPE_MS = 80;
+const EXPAND_ANIM_MS = 260;
+const COLLAPSE_ANIM_MS = 220;
+const RESIZE_ANIM_MS = 200;
+const MIN_ANIM_MS = 90;
+const CHEVRON_STEPS = 12;
+const DOCK_HIDDEN_PX = 4;
 const STALE_FALLBACK = "Last refresh failed; showing cached limits";
 
 const AUTO_HEIGHTS = new Set([
@@ -59,13 +65,42 @@ const AUTO_HEIGHTS = new Set([
 // Per-build in-memory coordination shared across copies (reset on hot reload).
 const runtime = {
   owner: null,
+  mainInstance: null,
   instances: new Set(),
   workQueue: [],
   workWake: null,
   detectedReady: false,
   lastCommand: { cmd: null, at: 0 },
   lastMainWidth: null,
+  lastExpandedPx: null,
+  animSeq: 0,
+  anim: null,
 };
+
+function clamp01(value) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function easeOutSmooth(t) {
+  const inv = 1 - clamp01(t);
+  return 1 - Math.pow(inv, 2.4);
+}
+
+function roundHalfPx(px) {
+  return Math.round(px * 2) / 2;
+}
+
+function chevronPathForProgress(progress) {
+  const step = Math.max(0, Math.min(CHEVRON_STEPS, Math.round(clamp01(progress) * CHEVRON_STEPS)));
+  if (step === 0) return "mods/agent-limits/chevron-right.svg";
+  if (step === CHEVRON_STEPS) return "mods/agent-limits/chevron-down.svg";
+  return `mods/agent-limits/chevrons/chevron-${String(step).padStart(2, "0")}.svg`;
+}
 
 function wakeWorkLoop() {
   if (runtime.workWake) {
@@ -313,6 +348,7 @@ function applyMainBlockHeight(mainEntry, prefs, { resizeExpanded = false } = {})
 }
 
 function syncLayoutForPrefs(prefs, { resizeExpanded = false } = {}) {
+  runtime.anim = null;
   const tree = layout();
   const { mainEntry, dockEntry } = findBlocks(tree);
 
@@ -334,6 +370,153 @@ function syncLayoutForPrefs(prefs, { resizeExpanded = false } = {}) {
   if (mainEntry?.node?.id) {
     applyMainBlockHeight(mainEntry, prefs, { resizeExpanded });
   }
+}
+
+function planLayoutTransition(prefs, { resizeExpanded = false, animate = false, refreshHz = 60 } = {}) {
+  if (!animate || checking() || window()?.visible === false) {
+    syncLayoutForPrefs(prefs, { resizeExpanded });
+    return null;
+  }
+
+  const tree = layout();
+  const { mainEntry, dockEntry } = findBlocks(tree);
+  const mainBlock = mainEntry?.node;
+  if (!mainBlock?.id || !isVerticalParent(mainEntry.parent)) {
+    syncLayoutForPrefs(prefs, { resizeExpanded });
+    return null;
+  }
+
+  const hasDock = Boolean(dockEntry?.node?.id);
+  const useDock = hasDock && prefs.collapsed && canUseDock(tree, dockEntry);
+  const prevAnim = runtime.anim && runtime.anim.blockId === mainBlock.id ? runtime.anim : null;
+
+  let currentPx;
+  let currentProgress;
+  if (prevAnim) {
+    currentPx = prevAnim.currentPx;
+    currentProgress = prevAnim.progress;
+  } else if (mainBlock.hidden) {
+    currentPx = DOCK_HIDDEN_PX;
+    currentProgress = 0;
+  } else {
+    const measured = runtime.mainInstance?.measuredHeight;
+    currentPx = typeof mainBlock.size?.px === "number"
+      ? mainBlock.size.px
+      : (typeof measured === "number" ? measured : defaultExpandedPx(prefs));
+    currentProgress = currentPx <= COLLAPSED_PX + 0.5 ? 0 : 1;
+  }
+
+  let raw = readRawPrefs();
+  let mode;
+  let targetPx;
+  let targetProgress;
+  let finalSize;
+  let clearSavedExpanded = false;
+
+  if (prefs.collapsed) {
+    if (!prevAnim && !mainBlock.hidden) {
+      if (typeof currentPx === "number" && Number.isFinite(currentPx) && currentPx > COLLAPSED_PX) {
+        runtime.lastExpandedPx = currentPx;
+      }
+      const currentSize = sanitizeSavedSize(mainBlock.size);
+      if (currentSize && !isStandardAutoSize(currentSize) && !raw.expandedSize) {
+        raw = { ...raw, expandedSize: currentSize };
+        setShared(PREFS_KEY, raw);
+      }
+    }
+
+    if (useDock) {
+      if (mainBlock.hidden && !dockEntry.node.hidden && !prevAnim) {
+        return null;
+      }
+      mode = "collapse-dock";
+      targetPx = DOCK_HIDDEN_PX;
+      targetProgress = 0;
+      finalSize = { px: COLLAPSED_PX };
+    } else {
+      if (mainBlock.hidden) run("layout.show", { id: mainBlock.id });
+      if (hasDock && !dockEntry.node.hidden) run("layout.hide", { id: dockEntry.node.id });
+      mode = "collapse";
+      targetPx = COLLAPSED_PX;
+      targetProgress = 0;
+      finalSize = { px: COLLAPSED_PX };
+    }
+  } else {
+    const fromDock = Boolean(hasDock && (mainBlock.hidden || prevAnim?.mode === "collapse-dock"));
+    if (raw.expandedSize) {
+      finalSize = raw.expandedSize;
+      clearSavedExpanded = true;
+      targetPx = typeof raw.expandedSize.px === "number"
+        ? raw.expandedSize.px
+        : (runtime.lastExpandedPx ?? defaultExpandedPx(prefs));
+    } else {
+      const stdPx = defaultExpandedPx(prefs);
+      const isFromCollapsed = Boolean(
+        fromDock
+        || prevAnim
+        || mainBlock.size?.px === COLLAPSED_PX
+        || currentProgress < 0.99,
+      );
+      const canAutoResize = isFromCollapsed
+        || (resizeExpanded && (!mainBlock.size || isStandardAutoSize(mainBlock.size)));
+      if (!canAutoResize) {
+        syncLayoutForPrefs(prefs, { resizeExpanded });
+        return null;
+      }
+      targetPx = stdPx;
+      finalSize = { px: stdPx };
+    }
+
+    mode = fromDock ? "expand-dock" : (currentProgress < 0.99 ? "expand" : "resize");
+    targetProgress = 1;
+    runtime.lastExpandedPx = targetPx;
+  }
+
+  const heightDelta = Math.abs(targetPx - currentPx);
+  const progressDelta = Math.abs(targetProgress - currentProgress);
+  if (heightDelta < 1 && progressDelta < 0.01) {
+    syncLayoutForPrefs(prefs, { resizeExpanded });
+    return null;
+  }
+
+  if (mode === "expand-dock") {
+    if (hasDock && !dockEntry.node.hidden) run("layout.hide", { id: dockEntry.node.id });
+    if (mainBlock.hidden) {
+      run("layout.resize", { id: mainBlock.id, px: currentPx });
+      run("layout.show", { id: mainBlock.id });
+    }
+  } else if (mode === "expand" || mode === "resize") {
+    if (mainBlock.hidden) run("layout.show", { id: mainBlock.id });
+    if (hasDock && !dockEntry.node.hidden) run("layout.hide", { id: dockEntry.node.id });
+  }
+
+  const baseDuration = mode === "expand" || mode === "expand-dock"
+    ? EXPAND_ANIM_MS
+    : (mode === "collapse" || mode === "collapse-dock" ? COLLAPSE_ANIM_MS : RESIZE_ANIM_MS);
+  const frac = mode === "resize" ? 1 : Math.max(0.35, progressDelta);
+  const durationMs = Math.max(MIN_ANIM_MS, Math.round(baseDuration * frac));
+  const frameMs = refreshHz === 120 ? 8 : 16;
+
+  runtime.animSeq += 1;
+  const anim = {
+    id: runtime.animSeq,
+    blockId: mainBlock.id,
+    dockId: hasDock ? dockEntry.node.id : null,
+    mode,
+    startPx: currentPx,
+    targetPx,
+    currentPx,
+    finalSize,
+    clearSavedExpanded,
+    startProgress: currentProgress,
+    targetProgress,
+    progress: currentProgress,
+    startedAt: Date.now(),
+    durationMs,
+    frameMs,
+  };
+  runtime.anim = anim;
+  return anim;
 }
 
 function isStandardBucketGroup(buckets) {
@@ -389,6 +572,8 @@ export default class AgentLimits extends View {
     this.lastCanDock = canUseDock(tree, dockEntry);
     this.localDetectedReady = false;
     this.handoffWake = null;
+    this.animWake = null;
+    this.pendingAnim = null;
     this.ownerGeneration = 0;
 
     if (checking()) return;
@@ -403,8 +588,12 @@ export default class AgentLimits extends View {
     }
 
     runtime.instances.add(this);
+    if (!this.isDock) {
+      runtime.mainInstance = this;
+    }
     this.startCommandLoop(cx);
     this.startHandoffListener(cx);
+    this.startAnimLoop(cx);
     if (!runtime.owner || runtime.owner.closed) {
       this.claimOwnership(cx);
     }
@@ -416,6 +605,10 @@ export default class AgentLimits extends View {
     cx.spawn(async (cx) => {
       await cx.sleep(0);
       if (this.closed) return;
+      if (runtime.anim) {
+        cx.notify();
+        return;
+      }
       syncLayoutForPrefs(readPrefs(this.config), {
         resizeExpanded: migrateLegacyBarsHeight,
       });
@@ -502,6 +695,148 @@ export default class AgentLimits extends View {
     });
   }
 
+  startAnimLoop(cx) {
+    cx.spawn(async (cx) => {
+      for (;;) {
+        if (!this.pendingAnim) {
+          await new Promise((resolve) => {
+            this.animWake = resolve;
+          });
+          this.animWake = null;
+        }
+        const task = this.pendingAnim;
+        this.pendingAnim = null;
+        await cx.sleep(0);
+        if (this.closed) return;
+        if (!task) continue;
+        if (task === "notify") {
+          cx.notify();
+          continue;
+        }
+        if (runtime.anim !== task) continue;
+        cx.spawn((cx) => this.runLayoutAnimation(task, cx));
+      }
+    });
+  }
+
+  wakeAnimation(task) {
+    this.pendingAnim = task;
+    if (this.animWake) {
+      const wake = this.animWake;
+      this.animWake = null;
+      wake();
+    }
+  }
+
+  finishLayoutAnimation(anim, cx) {
+    if (runtime.anim !== anim) return;
+    runtime.anim = null;
+
+    if (anim.mode === "collapse-dock" && anim.dockId) {
+      run("layout.show", { id: anim.dockId });
+      run("layout.hide", { id: anim.blockId });
+      run("layout.resize", { id: anim.blockId, px: COLLAPSED_PX });
+    } else {
+      run("layout.resize", { id: anim.blockId, ...anim.finalSize });
+      if (anim.dockId) {
+        run("layout.hide", { id: anim.dockId });
+      }
+    }
+
+    if (anim.clearSavedExpanded) {
+      const raw = readRawPrefs();
+      if (raw.expandedSize) {
+        const { expandedSize: _drop, ...rest } = raw;
+        setShared(PREFS_KEY, rest);
+      }
+    }
+
+    if (cx) cx.notify();
+    if (runtime.mainInstance && runtime.mainInstance !== this && !runtime.mainInstance.closed) {
+      runtime.mainInstance.wakeAnimation("notify");
+    }
+  }
+
+  async runLayoutAnimation(anim, cx) {
+    const {
+      id,
+      blockId,
+      startPx,
+      targetPx,
+      startProgress,
+      targetProgress,
+      durationMs,
+      frameMs,
+    } = anim;
+    const initialDelay = Math.max(4, Math.round(frameMs / 2));
+    let lastAppliedPx = startPx;
+    let firstTick = true;
+
+    for (;;) {
+      await cx.sleep(firstTick ? initialDelay : frameMs);
+      firstTick = false;
+
+      if (this.closed) return;
+      if (runtime.anim !== anim || runtime.anim.id !== id) return;
+      if (window()?.visible === false) {
+        this.finishLayoutAnimation(anim, cx);
+        return;
+      }
+
+      const elapsed = Date.now() - anim.startedAt;
+      const rawT = durationMs > 0 ? clamp01(elapsed / durationMs) : 1;
+      if (rawT >= 1) {
+        this.finishLayoutAnimation(anim, cx);
+        return;
+      }
+
+      const eased = easeOutSmooth(rawT);
+      const nextPx = roundHalfPx(lerp(startPx, targetPx, eased));
+      anim.currentPx = nextPx;
+      anim.progress = lerp(startProgress, targetProgress, eased);
+
+      if (nextPx !== lastAppliedPx) {
+        lastAppliedPx = nextPx;
+        run("layout.resize", { id: blockId, px: nextPx });
+      }
+      cx.notify();
+      if (runtime.mainInstance && runtime.mainInstance !== this && !runtime.mainInstance.closed) {
+        runtime.mainInstance.wakeAnimation("notify");
+      }
+    }
+  }
+
+  applyLayoutForPrefs(prefs, { resizeExpanded = false, animate = false } = {}, cx = null) {
+    const anim = planLayoutTransition(prefs, {
+      resizeExpanded,
+      animate,
+      refreshHz: this.config.refreshHz,
+    });
+    if (!anim) return;
+
+    const mainHost = runtime.mainInstance && !runtime.mainInstance.closed ? runtime.mainInstance : null;
+    if (mainHost === this && cx) {
+      cx.spawn((cx) => this.runLayoutAnimation(anim, cx));
+      cx.notify();
+      return;
+    }
+    if (mainHost) {
+      mainHost.wakeAnimation(anim);
+      return;
+    }
+    if (!this.isOverlay && cx) {
+      cx.spawn((cx) => this.runLayoutAnimation(anim, cx));
+      cx.notify();
+      return;
+    }
+    const ownerHost = runtime.owner && !runtime.owner.closed ? runtime.owner : null;
+    if (ownerHost) {
+      ownerHost.wakeAnimation(anim);
+      return;
+    }
+    this.finishLayoutAnimation(anim, cx);
+  }
+
   startCommandLoop(cx) {
     cx.spawn(async (cx) => {
       for (;;) {
@@ -516,11 +851,11 @@ export default class AgentLimits extends View {
         runtime.lastCommand = { cmd, at: now };
         if (cmd === "toggle") {
           const prefs = readPrefs(this.config);
-          this.updatePrefs({ collapsed: !prefs.collapsed }, { forceSync: true });
+          this.updatePrefs({ collapsed: !prefs.collapsed }, { forceSync: true, animate: true }, cx);
         } else if (cmd === "collapse") {
-          this.updatePrefs({ collapsed: true }, { forceSync: true });
+          this.updatePrefs({ collapsed: true }, { forceSync: true, animate: true }, cx);
         } else if (cmd === "expand") {
-          this.updatePrefs({ collapsed: false }, { forceSync: true });
+          this.updatePrefs({ collapsed: false }, { forceSync: true, animate: true }, cx);
         } else if (cmd === "refresh") {
           this.triggerRefresh("all", cx);
         }
@@ -533,6 +868,13 @@ export default class AgentLimits extends View {
     this.closed = true;
     this.ownerGeneration += 1;
     this.claudeWatchStarting = false;
+    if (runtime.anim && (runtime.mainInstance === this || (runtime.owner === this && !runtime.mainInstance))) {
+      try {
+        this.finishLayoutAnimation(runtime.anim, null);
+      } catch {
+        runtime.anim = null;
+      }
+    }
     if (this.claudeWatch) {
       try { this.claudeWatch.cancel(); } catch { /* ignore */ }
       this.claudeWatch = null;
@@ -542,8 +884,16 @@ export default class AgentLimits extends View {
       this.handoffWake = null;
       wake();
     }
+    if (this.animWake) {
+      const wake = this.animWake;
+      this.animWake = null;
+      wake();
+    }
     if (!this.isOverlay) {
       runtime.instances.delete(this);
+      if (runtime.mainInstance === this) {
+        runtime.mainInstance = null;
+      }
       if (runtime.owner === this) {
         runtime.owner = null;
         wakeWorkLoop();
@@ -603,7 +953,8 @@ export default class AgentLimits extends View {
     this.maybeSyncDockTransition(cx);
     const widthChanged = width !== null && (prevWidth === null || Math.abs(prevWidth - width) >= 1);
     const heightChanged = height !== null && (prevHeight === null || Math.abs(prevHeight - height) >= 1);
-    if (widthChanged || heightChanged) {
+    const animatingThis = Boolean(runtime.anim && !this.isDock && runtime.mainInstance === this);
+    if (widthChanged || (heightChanged && !animatingThis)) {
       cx.notify();
     }
   }
@@ -915,7 +1266,7 @@ export default class AgentLimits extends View {
     });
   }
 
-  updatePrefs(patch, { forceSync = false } = {}) {
+  updatePrefs(patch, { forceSync = false, animate = false } = {}, cx = null) {
     if (checking()) return;
     const tree = layout();
     const { mainEntry } = findBlocks(tree);
@@ -944,7 +1295,11 @@ export default class AgentLimits extends View {
     const resizeExpanded = after.view !== before.view
       || after.primaryOnly !== before.primaryOnly
       || expandingFromCollapsed;
-    syncLayoutForPrefs(after, { resizeExpanded });
+    this.applyLayoutForPrefs(
+      after,
+      { resizeExpanded, animate: Boolean(animate && this.config.animate) },
+      cx,
+    );
   }
 
   renderSpinner(id, size, color, bgColor) {
@@ -1200,25 +1555,26 @@ export default class AgentLimits extends View {
       );
   }
 
-  renderHeaderCollapseButton(isBars, t) {
+  renderHeaderCollapseButton(isBars, t, { chevronPath = "mods/agent-limits/chevron-down.svg", iconSizeOverride = null, collapsed = false } = {}) {
     const btnSize = isBars ? 18 : 16;
-    const iconSize = isBars ? 11 : 10;
+    const iconSize = iconSizeOverride ?? (isBars ? 11 : 10);
     return div()
       .id("al-collapse")
       .size(btnSize)
       .flex()
+      .flex_none()
       .items_center()
       .justify_center()
       .rounded(4)
       .cursor_pointer()
       .text_color(t.dim)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .tooltip("Collapse limits")
+      .tooltip(collapsed ? "Expand limits" : "Collapse limits")
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        this.updatePrefs({ collapsed: true }, { forceSync: true });
+        this.updatePrefs({ collapsed: !collapsed }, { forceSync: true, animate: true }, cx);
       })
-      .child(svg("mods/agent-limits/chevron-down.svg").size(iconSize).flex_none());
+      .child(svg(chevronPath).size(iconSize).flex_none());
   }
 
   renderSidebarHeader(rc, { anyRefreshing, anyWarning, useRingGrid, hideTitle = false }) {
@@ -1288,7 +1644,7 @@ export default class AgentLimits extends View {
       );
   }
 
-  renderSidebarExpanded(rc, effectiveWidth) {
+  buildExpandedModel(rc, effectiveWidth) {
     const { t, state, now, prefs } = rc;
     const isBars = prefs.view === "bars";
     const detected = state.detected;
@@ -1314,6 +1670,7 @@ export default class AgentLimits extends View {
     if (checking()) {
       rows.push(
         h_flex()
+          .flex_none()
           .px(6)
           .py(isBars ? 4 : 3)
           .gap(6)
@@ -1325,6 +1682,7 @@ export default class AgentLimits extends View {
     } else if (!detected.length && !this.isDetectedReady()) {
       rows.push(
         h_flex()
+          .flex_none()
           .px(6)
           .py(isBars ? 6 : 4)
           .gap(6)
@@ -1338,6 +1696,7 @@ export default class AgentLimits extends View {
       rows.push(
         div()
           .id("al-empty")
+          .flex_none()
           .px(6)
           .py(isBars ? 4 : 3)
           .rounded(6)
@@ -1352,6 +1711,7 @@ export default class AgentLimits extends View {
       rows.push(
         div()
           .id("al-setup-only")
+          .flex_none()
           .px(6)
           .py(isBars ? 4 : 3)
           .rounded(6)
@@ -1379,6 +1739,25 @@ export default class AgentLimits extends View {
       }
     }
 
+    return { isBars, anyRefreshing, anyWarning, useRingGrid, hideTitle, rows };
+  }
+
+  renderSidebarExpanded(rc, effectiveWidth, { animating = false } = {}) {
+    const { t } = rc;
+    const { isBars, anyRefreshing, anyWarning, useRingGrid, hideTitle, rows } = this.buildExpandedModel(rc, effectiveWidth);
+
+    const body = v_flex()
+      .id("al-body")
+      .flex_1()
+      .min_h(0)
+      .px(8)
+      .when(!isBars, (el) => el.pt(1))
+      .pb(isBars ? 6 : 5)
+      .gap(isBars ? 2 : 1)
+      .when(animating, (el) => el.overflow_hidden())
+      .when(!animating, (el) => el.overflow_y_scrollbar())
+      .children(rows);
+
     return v_flex()
       .id("al-expanded")
       .size_full()
@@ -1386,9 +1765,152 @@ export default class AgentLimits extends View {
       .bg(t.chrome)
       .border_t(1)
       .border_color(t.border)
+      .when(animating, (el) => el.overflow_hidden())
       .text_size(12)
       .on_size_change((size, cx) => this.handleSizeChange(size, cx))
       .child(this.renderSidebarHeader(rc, { anyRefreshing, anyWarning, useRingGrid, hideTitle }))
+      .child(body);
+  }
+
+  renderSidebarTransition(rc, effectiveWidth, anim) {
+    const { t, prefs } = rc;
+    const p = clamp01(anim.progress);
+    const isDockTransition = anim.mode === "collapse-dock" || anim.mode === "expand-dock";
+
+    if (p >= 0.999) {
+      return this.renderSidebarExpanded(rc, effectiveWidth, { animating: true });
+    }
+
+    const model = this.buildExpandedModel(rc, effectiveWidth);
+    const { isBars, anyRefreshing, anyWarning, useRingGrid, hideTitle, rows } = model;
+    const folded = isDockTransition ? null : this.buildFoldedSummary(rc, effectiveWidth);
+
+    const btnSize = isBars ? 18 : 16;
+    const iconSize = lerp(11, isBars ? 11 : 10, p);
+    const headerH = isDockTransition ? (isBars ? 26 : 22) : lerp(27, isBars ? 26 : 22, p);
+    const headerPl = isDockTransition ? (isBars ? 12 : 10) : lerp(17.5 - btnSize / 2, isBars ? 12 : 10, p);
+    const headerPr = isDockTransition ? (isBars ? 16 : 14) : lerp(8, isBars ? 16 : 14, p);
+    const headerPt = isDockTransition ? (isBars ? 6 : 4) : lerp(0, isBars ? 6 : 4, p);
+    const headerPb = isDockTransition ? (isBars ? 2 : 1) : lerp(0, isBars ? 2 : 1, p);
+    const foldedLeftGap = Math.max(0, 4 - (btnSize - 11) / 2);
+    const leftGap = isDockTransition ? (isBars ? 4 : 3) : lerp(foldedLeftGap, isBars ? 4 : 3, p);
+
+    const foldedSummaryOpacity = isDockTransition ? 0 : clamp01(1 - p / 0.34);
+    const expandedChromeOpacity = isDockTransition ? clamp01(p) : clamp01((p - 0.4) / 0.6);
+    const bodyOpacity = isDockTransition ? clamp01(p) : clamp01((p - 0.08) / 0.68);
+    const showFoldedTitle = folded ? folded.showLabel : !hideTitle;
+    const titleOpacity = showFoldedTitle && !hideTitle
+      ? 1
+      : (!showFoldedTitle && hideTitle ? 0 : (showFoldedTitle ? clamp01(1 - p / 0.5) : clamp01((p - 0.2) / 0.6)));
+    const titleSize = isDockTransition ? (isBars ? 11.5 : 10.5) : lerp(11, isBars ? 11.5 : 10.5, p);
+
+    const chevronBtn = this.renderHeaderCollapseButton(isBars, t, {
+      chevronPath: isDockTransition ? "mods/agent-limits/chevron-down.svg" : chevronPathForProgress(p),
+      iconSizeOverride: iconSize,
+      collapsed: prefs.collapsed,
+    });
+    const titleEl = h_flex()
+      .id("al-title")
+      .gap(5)
+      .items_center()
+      .cursor_pointer()
+      .on_click(() => this.openDetail())
+      .when(titleOpacity > 0.01, (el) =>
+        el.child(
+          div()
+            .text_size(titleSize)
+            .font_medium()
+            .text_color(t.dim)
+            .opacity(titleOpacity)
+            .child("Limits"),
+        ),
+      )
+      .when(anyWarning, (el) => el.child(div().size(5).rounded_full().bg(t.working)));
+    const refreshBtn = this.renderHeaderRefreshButton(anyRefreshing, isBars, t).opacity(expandedChromeOpacity);
+
+    const header = isBars
+      ? h_flex()
+          .relative()
+          .h(headerH)
+          .pl(headerPl)
+          .pr(headerPr)
+          .pt(headerPt)
+          .pb(headerPb)
+          .flex_none()
+          .items_center()
+          .justify_between()
+          .child(
+            h_flex()
+              .items_center()
+              .gap(leftGap)
+              .child(chevronBtn)
+              .child(titleEl),
+          )
+          .child(refreshBtn)
+      : h_flex()
+          .relative()
+          .h(headerH)
+          .pl(headerPl)
+          .pr(headerPr)
+          .pt(headerPt)
+          .pb(headerPb)
+          .flex_none()
+          .items_center()
+          .gap(6)
+          .child(
+            h_flex()
+              .flex_1()
+              .min_w(0)
+              .items_center()
+              .gap(leftGap)
+              .child(chevronBtn)
+              .when(titleOpacity > 0.01 || anyWarning, (el) => el.child(titleEl))
+              .child(refreshBtn),
+          )
+          .when(useRingGrid, (el) =>
+            el.child(
+              h_flex()
+                .flex_none()
+                .items_center()
+                .gap(8)
+                .opacity(expandedChromeOpacity)
+                .child(div().w(54).text_right().pr(2).text_size(10).text_color(t.dim).child("5h"))
+                .child(div().w(54).text_right().pr(2).text_size(10).text_color(t.dim).child("7d")),
+            ),
+          );
+
+    const headerWithSummary = folded && foldedSummaryOpacity > 0.01
+      ? header.child(
+          h_flex()
+            .id("al-folded-summary-fade")
+            .absolute()
+            .top(0)
+            .bottom(0)
+            .right(8)
+            .items_center()
+            .opacity(foldedSummaryOpacity)
+            .child(
+              h_flex()
+                .h(20)
+                .px(4)
+                .gap(folded.useMiniBars ? 6 : 7)
+                .items_center()
+                .children(folded.rightContent),
+            ),
+        )
+      : header;
+
+    const root = v_flex()
+      .id("al-expanded")
+      .size_full()
+      .min_h(0)
+      .bg(t.chrome)
+      .border_t(1)
+      .border_color(t.border)
+      .overflow_hidden()
+      .text_size(12)
+      .on_size_change((size, cx) => this.handleSizeChange(size, cx))
+      .child(headerWithSummary)
       .child(
         v_flex()
           .id("al-body")
@@ -1398,9 +1920,12 @@ export default class AgentLimits extends View {
           .when(!isBars, (el) => el.pt(1))
           .pb(isBars ? 6 : 5)
           .gap(isBars ? 2 : 1)
-          .overflow_y_scrollbar()
+          .overflow_hidden()
+          .opacity(bodyOpacity)
           .children(rows),
       );
+
+    return isDockTransition ? root.opacity(clamp01(p)) : root;
   }
 
   summarizeProviders(rc, { primaryOnly = false } = {}) {
@@ -1547,7 +2072,7 @@ export default class AgentLimits extends View {
     return div().text_size(10.5).text_color(t.dim).child("–");
   }
 
-  renderSidebarFolded(rc, effectiveWidth) {
+  buildFoldedSummary(rc, effectiveWidth) {
     const { t, state, prefs } = rc;
     const isBars = prefs.view === "bars";
     const summary = this.summarizeProviders(rc, { primaryOnly: false });
@@ -1576,6 +2101,13 @@ export default class AgentLimits extends View {
             : div().text_size(10.5).text_color(t.dim).child(summary.setupOnly.length ? "Setup" : "–"),
         ];
 
+    return { summary, showLabel, useMiniBars, rightContent };
+  }
+
+  renderSidebarFolded(rc, effectiveWidth) {
+    const { t } = rc;
+    const { summary, showLabel, useMiniBars, rightContent } = this.buildFoldedSummary(rc, effectiveWidth);
+
     return h_flex()
       .id("al-folded")
       .size_full()
@@ -1601,7 +2133,7 @@ export default class AgentLimits extends View {
           .tooltip("Expand limits")
           .on_click((_e, cx) => {
             cx.stop_propagation();
-            this.updatePrefs({ collapsed: false }, { forceSync: true });
+            this.updatePrefs({ collapsed: false }, { forceSync: true, animate: true }, cx);
           })
           .child(svg("mods/agent-limits/chevron-right.svg").size(11).flex_none())
           .when(showLabel, (el) => el.child(div().text_size(11).font_medium().child("Limits")))
@@ -1697,7 +2229,7 @@ export default class AgentLimits extends View {
       .tooltip("Expand limits")
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        this.updatePrefs({ collapsed: false }, { forceSync: true });
+        this.updatePrefs({ collapsed: false }, { forceSync: true, animate: true }, cx);
       })
       .child(svg("mods/agent-limits/chevron-up.svg").size(11).flex_none());
 
@@ -1826,8 +2358,8 @@ export default class AgentLimits extends View {
             .font_medium()
             .when(active, (el) => el.bg(t.surface).text_color(t.foreground))
             .when(!active, (el) => el.text_color(t.dim).hover((s) => s.text_color(t.foreground)))
-            .on_click(() => {
-              if (!active) onSelect(opt.value);
+            .on_click((_e, cx) => {
+              if (!active) onSelect(opt.value, cx);
             })
             .child(opt.label);
         }),
@@ -2063,7 +2595,7 @@ export default class AgentLimits extends View {
                     { key: "rings", value: "rings", label: "Rings" },
                   ],
                   prefs.view,
-                  (view) => this.updatePrefs({ view }),
+                  (view, cx) => this.updatePrefs({ view }, { animate: true }, cx),
                   t,
                 ),
               ),
@@ -2083,11 +2615,11 @@ export default class AgentLimits extends View {
                       { key: "compact", value: "compact", label: "Compact" },
                     ],
                     prefs.collapsed ? "compact" : (prefs.primaryOnly ? "primary" : "all"),
-                    (mode) => {
+                    (mode, cx) => {
                       if (mode === "compact") {
-                        this.updatePrefs({ collapsed: true }, { forceSync: true });
+                        this.updatePrefs({ collapsed: true }, { forceSync: true, animate: true }, cx);
                       } else {
-                        this.updatePrefs({ primaryOnly: mode === "primary", collapsed: false }, { forceSync: true });
+                        this.updatePrefs({ primaryOnly: mode === "primary", collapsed: false }, { forceSync: true, animate: true }, cx);
                       }
                     },
                     t,
@@ -2184,6 +2716,10 @@ export default class AgentLimits extends View {
     const effectiveWidth = this.measuredWidth ?? availableSidebarWidth(layout());
     if (effectiveWidth < 160) {
       return this.renderSidebarRail(rc);
+    }
+    const anim = runtime.anim;
+    if (anim) {
+      return this.renderSidebarTransition(rc, effectiveWidth, anim);
     }
     if (prefs.collapsed) {
       return this.renderSidebarFolded(rc, effectiveWidth);
