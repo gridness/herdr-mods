@@ -41,13 +41,16 @@ import {
   ICON_PREFS_KEY,
   LEGACY_ICON_PREFS_KEY,
   OS_RETRY_MS,
+  OS_SHARED_KEY,
   OS_STORAGE_KEY,
   detectMachineOs,
   getMachineOverride,
+  localMachineLabel,
   machineIconPath,
   osIconsEnabled,
   readCachedOs,
   reconcileIconPrefs,
+  toSharedOsMap,
 } from "./os.js";
 
 function place(s, ps) {
@@ -269,6 +272,7 @@ export default class SpacesView {
       this.folded = new Set();
     }
     if (checking()) return;
+    this.syncSharedOs();
     this.refreshMachines(cx);
     cx.timer.every(15000, (cx) => {
       if (window()?.visible) this.refreshMachines(cx);
@@ -427,6 +431,15 @@ export default class SpacesView {
     }
   }
 
+  syncSharedOs() {
+    if (!this.persist) return;
+    const next = toSharedOsMap(this.machineOs);
+    const cur = shared(OS_SHARED_KEY);
+    if (JSON.stringify(cur ?? {}) !== JSON.stringify(next)) {
+      setShared(OS_SHARED_KEY, next);
+    }
+  }
+
   probeMachineOs(name, machineId, cx) {
     this.osProbing.add(name);
     cx.spawn(async (cx) => {
@@ -444,11 +457,13 @@ export default class SpacesView {
           this.machineOs[name] = { os, id };
           if (prev?.os !== os || prev?.id !== id) {
             this.save(OS_STORAGE_KEY, this.machineOs);
+            this.syncSharedOs();
             cx.notify();
           }
         } else if (prev) {
           delete this.machineOs[name];
           this.save(OS_STORAGE_KEY, this.machineOs);
+          this.syncSharedOs();
           cx.notify();
         }
       } finally {
@@ -775,6 +790,8 @@ export default class SpacesView {
       return rows.map(draw);
     }
 
+    const localLabel = localMachineLabel(window()?.platform);
+    const localLower = localMachineLabel(window()?.platform, { lower: true });
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
@@ -814,7 +831,7 @@ export default class SpacesView {
                 ? `${m} needs a login: run ${login}. Click for Copy.`
                 : m
                   ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}`
-                  : "This computer",
+                  : localLabel,
             ),
         )
         .cursor_pointer()
@@ -870,7 +887,7 @@ export default class SpacesView {
         .when(collapsed, (el) => el.child(div().relative().flex_none().child(machineIcon).when(Boolean(m), (el) => el.child(badge))))
         .when(!collapsed, (el) =>
           el
-            .child(div().flex_1().truncate().child(m ?? "This computer"))
+            .child(div().flex_1().truncate().pt(1).child(m ?? localLabel))
             .when(!connected && !rebuilt && !login, (el) => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
             .when(rebuilt, (el) =>
               el.child(
@@ -974,7 +991,7 @@ export default class SpacesView {
             .w(RAIL_CELL)
             .rounded(6)
             .justify_center()
-            .tooltip(`New space on ${m ?? "this computer"}`)
+            .tooltip(`New space on ${m ?? localLower}`)
             .child(
               h_flex()
                 .size(18)
@@ -1040,6 +1057,8 @@ export default class SpacesView {
 
   // Tree style (`props.style === "tree"`): one rounded card per machine with vertical guide lines.
   cards(t, rows, remote, loading, fromIndex, sp, colors, drag, activeTarget, iconPrefs) {
+    const localLabel = localMachineLabel(window()?.platform);
+    const localLower = localMachineLabel(window()?.platform, { lower: true });
     return [null, ...remote].map((m, n) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
       const repair = this.reconnecting[m];
@@ -1128,7 +1147,7 @@ export default class SpacesView {
           ),
         )
         .child(svg(this.machineIcon(m, iconPrefs)).size(13).flex_none())
-        .child(div().flex_1().truncate().child(m ?? "This computer"))
+        .child(div().flex_1().truncate().pt(1).child(m ?? localLabel))
         .when(!connected && !rebuilt && !login, (el) =>
           el.child(div().flex_none().font_normal().text_size(11).child((machine?.state ?? "asleep").replace(/_/g, " "))),
         )
@@ -1169,7 +1188,7 @@ export default class SpacesView {
               .border_color(machineAddTargeted ? t.accent : "#00000000")
               .when(machineAddTargeted, (b) => b.bg(withAlpha(t.accent, "24")).text_color(t.foreground))
               .when(!machineAddTargeted, (b) => b.text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)))
-              .tooltip(`New space on ${m ?? "this computer"}`)
+              .tooltip(`New space on ${m ?? localLower}`)
               .on_hover((on, cx) => {
                 const active = this.activeOutsideDrag();
                 if (on && active && canDropNewSpace(active, m ?? null)) {

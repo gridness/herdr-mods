@@ -12,6 +12,7 @@ export const ICON_LABELS = {
   server: "Server",
 };
 export const OS_STORAGE_KEY = "machines.os";
+export const OS_SHARED_KEY = "tab-drag.os";
 export const ICON_PREFS_KEY = "tab-drag.icons";
 export const LEGACY_ICON_PREFS_KEY = "sheet-side-tree.icons";
 export const OS_RETRY_MS = 30000;
@@ -33,6 +34,33 @@ export function parseOs(raw) {
 
 export function machineKey(machineName) {
   return machineName ?? "";
+}
+
+export function localMachineLabel(platform, { lower = false } = {}) {
+  const mac = parseOs(platform) === "macos";
+  if (lower) return mac ? "this Mac" : "this computer";
+  return mac ? "This Mac" : "This computer";
+}
+
+// Project the cached remote OS map into a compact shared() payload ({ [machine]: os })
+// so separate views (such as role: "footer") re-render live when a remote OS probe finishes.
+export function toSharedOsMap(machineOs) {
+  const out = {};
+  if (!machineOs || typeof machineOs !== "object") return out;
+  for (const name of Object.keys(machineOs).sort()) {
+    const entry = machineOs[name];
+    const os = parseOs(typeof entry === "string" ? entry : entry?.os);
+    if (os) out[name] = os;
+  }
+  return out;
+}
+
+export function resolveRemoteOs(machineName, sharedOs, cachedOs) {
+  if (!machineName) return null;
+  const fromShared = sharedOs && typeof sharedOs === "object" ? parseOs(sharedOs[machineName]) : null;
+  if (fromShared) return fromShared;
+  const entry = cachedOs && typeof cachedOs === "object" ? cachedOs[machineName] : null;
+  return parseOs(typeof entry === "string" ? entry : entry?.os);
 }
 
 // Sanitize shared("tab-drag.icons") into a predictable shape.

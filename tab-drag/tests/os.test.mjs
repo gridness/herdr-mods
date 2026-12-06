@@ -11,12 +11,15 @@ import {
   detectMachineOs,
   getMachineOverride,
   iconPathForChoice,
+  localMachineLabel,
   machineIconPath,
   normalizeIconPrefs,
   osIconsEnabled,
   parseOs,
   readCachedOs,
   reconcileIconPrefs,
+  resolveRemoteOs,
+  toSharedOsMap,
   withAutoOsPref,
   withMachineOverride,
 } from "../mods/tab-drag/os.js";
@@ -54,6 +57,26 @@ test("parseOs recognizes macOS, Linux, Windows, and BSD strings", () => {
   assert.equal(parseOs("SunOS\n"), null);
   assert.equal(parseOs(""), null);
   assert.equal(parseOs(null), null);
+});
+
+test("localMachineLabel uses This Mac on macOS and This computer elsewhere", () => {
+  assert.equal(localMachineLabel("macos"), "This Mac");
+  assert.equal(localMachineLabel("Darwin"), "This Mac");
+  assert.equal(localMachineLabel("macos", { lower: true }), "this Mac");
+  assert.equal(localMachineLabel("linux"), "This computer");
+  assert.equal(localMachineLabel("windows"), "This computer");
+  assert.equal(localMachineLabel(null), "This computer");
+  assert.equal(localMachineLabel("linux", { lower: true }), "this computer");
+});
+
+test("toSharedOsMap and resolveRemoteOs sync probed OSes cleanly across views", () => {
+  assert.deepEqual(
+    toSharedOsMap({ zbox: { os: "linux", id: "1" }, abox: { os: "Darwin" }, bad: { os: "unknown" } }),
+    { abox: "macos", zbox: "linux" },
+  );
+  assert.equal(resolveRemoteOs("box", { box: "bsd" }, { box: { os: "linux" } }), "bsd");
+  assert.equal(resolveRemoteOs("box", {}, { box: { os: "linux" } }), "linux");
+  assert.equal(resolveRemoteOs(null, { box: "linux" }, {}), null);
 });
 
 test("osIconsEnabled and reconcileIconPrefs coordinate Settings > Look switch and right-click menu toggle", () => {

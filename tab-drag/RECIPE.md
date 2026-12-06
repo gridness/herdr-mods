@@ -13,7 +13,7 @@ Drag tabs out of Herdr's tab bar and drop them onto another space in the Spaces 
   - Invalid spaces (the tab's current space and spaces on other machines) dim to `opacity 0.45`.
   - When the source space has 2 or more tabs, a `+ New space` **Drop Target** appears below the spaces list, and hovering the header `+`, a matching machine's `+`, an empty machine's `New space there`, or the bottom `+ New space` zone highlights only that hovered control.
   - In the collapsed sidebar rail (`< 160 px`), compact space tiles (numbered when `space_marks` is `none`) and the rail `+` / `+ New space` tiles highlight the same way.
-- **Machine OS icons:** Shows monochrome theme-tinted OS icons (`macOS`, `Linux`, `Windows`, `BSD`) on machine headers when `options.os_icons` is enabled (defaults to on when undeclared), falling back to `monitor`/`server`. Right-clicking any machine header or rail icon opens an icon picker popup (`role: "icon-menu"`) to pick **Auto**, set a per-machine override, or toggle **Use OS icons** globally (persisted in `shared("tab-drag.icons")`, with read fallback to `shared("sheet-side-tree.icons")`, and remote probes cached in `localStorage["machines.os"]`).
+- **Machine OS icons, local naming & sidebar footer (`role: "footer"`):** Shows monochrome theme-tinted OS icons (`macOS`, `Linux`, `Windows`, `BSD`) on machine headers when `options.os_icons` is enabled (defaults to on when undeclared), falling back to `monitor`/`server`, with `"This Mac"` on macOS (`"This computer"` elsewhere) and optically aligned header labels. Right-clicking any machine header, rail icon, or footer machine button opens an icon picker popup (`role: "icon-menu"`) to pick **Auto**, set a per-machine override, or toggle **Use OS icons** globally (persisted in `shared("tab-drag.icons")`, with read fallback to `shared("sheet-side-tree.icons")`). Remote OS probes cache to `localStorage["machines.os"]` and publish to `shared("tab-drag.os")` so the optional `role: "footer"` block and its machines switcher popup (`role: "machines-menu"`) stay live-synced.
 
 ## How it behaves
 
@@ -63,6 +63,17 @@ To draw `spaces-tree`-style rounded machine cards with vertical guide lines, add
 }
 ```
 
+To show matching OS icons and `"This Mac"` in the sidebar footer and machines menu, point `sidebar-footer` at `role: "footer"`:
+
+```json
+{
+  "id": "sidebar-footer",
+  "type": "block",
+  "size": { "px": 32 },
+  "content": { "mod": "tab-drag", "props": { "role": "footer" } }
+}
+```
+
 To toggle machine OS icons from Settings > Look (or hide space marks with `space_marks: "none"`), add `os_icons` to the layout's root `options`:
 
 ```json
@@ -101,7 +112,7 @@ If your layout uses a custom Spaces sidebar mod (such as `spaces-tree`), keep yo
 
 ### Files & Herdr APIs
 
-- Ships `mod.json`, `main.js` (role router), `tabs.js` (adapted from Herdr App `sheet-tabs`), `spaces.js` (adapted from Herdr App 0.1.20 `sheet-side` Spaces with optional `style: "tree"` cards and OS icons), `sidebar.js` (adapted from `sheet-tabs`/`sheet-side` sidebar helpers), `ghost.js` (cursor-following drag preview pill), `icon-menu.js` (right-click machine icon picker popup), `os.js` (OS parsing, probing, caching, overrides, and `os_icons` reconciliation), `hover.js` (pure **Drop Target** and slot hover helpers), `protocol.js` (**Drag Protocol** + transfer runner), `icons/{macos,linux,windows,bsd}.svg` (`NOTICE` lists attributions), and `transfer.py` (zero-dependency Python 3 JSON-RPC client for `hc connect`).
+- Ships `mod.json`, `main.js` (role router), `tabs.js` (adapted from Herdr App `sheet-tabs`), `spaces.js` (adapted from Herdr App 0.1.20 `sheet-side` Spaces with optional `style: "tree"` cards and OS icons), `footer.js` (sidebar footer and machines switcher popup), `sidebar.js` (adapted from `sheet-tabs`/`sheet-side` sidebar helpers), `ghost.js` (cursor-following drag preview pill), `icon-menu.js` (right-click machine icon picker popup), `os.js` (OS parsing, local label, probing, caching, shared sync, overrides, and `os_icons` reconciliation), `hover.js` (pure **Drop Target** and slot hover helpers), `protocol.js` (**Drag Protocol** + transfer runner), `icons/{macos,linux,windows,bsd}.svg` (`NOTICE` lists attributions), and `transfer.py` (zero-dependency Python 3 JSON-RPC client for `hc connect`).
 - Uses `spaces`, `machines`, `panes`, `focused`, `keys`, `run`, `openOverlay`, `closeOverlay`, `exec`, `hc`, `notify`, `theme`, `shared`, `setShared`, `watchFolder`, `window`, `layout`, `layoutOptions`, `settings`, `props`, `appHome`, and `checking` from `"herdr"`, plus `Button`, `Scrollbar`, `ScrollHandle`, `on_window_mouse_move`, `on_window_mouse_up`, `on_hover`, `on_mouse_move`, and `on_key_down` from `gpui-kit` / `gpui-base`.
 - Uses Herdr's shipped assets under `mods/sheet-tabs/`, `mods/workspace-chrome/`, `mods/pane/`, `mods/files/`, `mods/changes/`, `mods/tabs/`, and `frame/welcome/herdr.png`, and opens the shipped `sheet-side` space context menu.
 

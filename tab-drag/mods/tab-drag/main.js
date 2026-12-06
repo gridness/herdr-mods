@@ -11,11 +11,14 @@ import TabsView from "./tabs.js";
 import SpacesView from "./spaces.js";
 import GhostView from "./ghost.js";
 import IconMenuView from "./icon-menu.js";
+import { FooterView, MachinesMenuView } from "./footer.js";
 
 export default class TabDrag extends View {
   init(p, cx) {
     const role = (p ?? props())?.role;
     if (role === "spaces") this.impl = new SpacesView();
+    else if (role === "footer") this.impl = new FooterView();
+    else if (role === "machines-menu") this.impl = new MachinesMenuView();
     else if (role === "ghost") this.impl = new GhostView();
     else if (role === "icon-menu") this.impl = new IconMenuView();
     else this.impl = new TabsView();

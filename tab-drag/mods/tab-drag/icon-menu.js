@@ -9,6 +9,7 @@ import {
   ICON_LABELS,
   ICON_PREFS_KEY,
   LEGACY_ICON_PREFS_KEY,
+  OS_SHARED_KEY,
   getMachineOverride,
   iconPathForChoice,
   machineIconPath,
@@ -16,6 +17,7 @@ import {
   parseOs,
   readCachedOs,
   reconcileIconPrefs,
+  resolveRemoteOs,
   withAutoOsPref,
   withMachineOverride,
 } from "./os.js";
@@ -51,7 +53,7 @@ export default class IconMenuView {
     const autoEnabled = osIconsEnabled(opts, prefs);
     const override = getMachineOverride(prefs, machine);
     const cachedOs = readCachedOs(typeof localStorage !== "undefined" ? localStorage : null);
-    const detected = machine ? cachedOs[machine]?.os ?? null : parseOs(window()?.platform);
+    const detected = machine ? resolveRemoteOs(machine, shared(OS_SHARED_KEY), cachedOs) : parseOs(window()?.platform);
     const autoLabel = autoEnabled
       ? detected
         ? `Auto (${ICON_LABELS[detected]})`
