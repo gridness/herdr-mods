@@ -477,7 +477,7 @@ export const PROVIDERS = {
     },
     async fetch(config) {
       const cmd = config.agyPath || "agy";
-      const res = await exec(cmd, ["usage", "--json"], { timeout: 45000 });
+      const res = await exec("/usr/bin/env", ["AGY_CLI_DISABLE_AUTO_UPDATE=true", cmd, "usage", "--json"], { timeout: 45000 });
       if (res.code !== 0) {
         const combined = `${res.stderr}\n${res.stdout}`;
         if (looksLikeAuthError(combined)) {

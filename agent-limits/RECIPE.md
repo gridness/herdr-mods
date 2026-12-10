@@ -85,7 +85,7 @@ Optional paired footer dock (only for custom layouts using the legacy `workspace
 
 ### Provider data sources
 
-- **Antigravity (`agy`):** Runs `exec("agy", ["usage", "--json"], { timeout: 45000 })` and parses `command.data.groups`.
+- **Antigravity (`agy`):** Runs `exec("/usr/bin/env", ["AGY_CLI_DISABLE_AUTO_UPDATE=true", "agy", "usage", "--json"], { timeout: 45000 })` so background polls do not trigger CLI auto-updates, and parses `command.data.groups`.
 - **Codex (`codex`):** Runs `exec("python3", ["~/.config/herdr-app/mods/agent-limits/codex-limits.py", "codex"], { timeout: 15000 })`, which performs an official `codex app-server --stdio` JSON-RPC `account/rateLimits/read` handshake and exits cleanly.
 - **Claude Code (`claude`):** Uses Claude Code's documented `statusLine` JSON (`rate_limits.five_hour`, `rate_limits.seven_day`). Add this to `~/.claude/settings.json`:
 
