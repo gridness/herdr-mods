@@ -2541,7 +2541,6 @@ export default class AgentLimits extends View {
       .id("al-detail")
       .size_full()
       .min_h(0)
-      .bg(t.popover)
       .p(14)
       .gap(10)
       .text_size(12.5)
