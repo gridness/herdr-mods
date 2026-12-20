@@ -12,13 +12,13 @@ Open a custom layout and choose **Terminal background** from the command palette
 
 ## Images
 
-On the **Image** tab, **Choose image…** accepts a readable PNG, JPEG, or WebP up to 48 MiB and 36 megapixels. The mod sets the pane background to the file with cover fit and sets terminal opacity to `0.68`. Keep the file at the selected path. **Remove** restores the theme background and opacity `1`. Layouts that frame panes only when split show the image after the first split.
+On the **Image** tab, **Choose image…** accepts a readable PNG, JPEG, or WebP up to 48 MiB and 36 megapixels. On standard layouts, the mod sets the pane background to the file with cover fit and sets terminal opacity to `0.68`; **Remove** restores the theme background and opacity `1`. On translucent glass layouts (where `colors.background` has `00` alpha, such as Herdr Glass), it sets the root window `background` instead so translucent rounded panes stay clipped cleanly on all four corners with `terminal_opacity: 0`, and **Remove** restores the previous wallpaper. Keep the file at the selected path. Layouts that frame panes only when split show pane images after the first split.
 
 To keep a library, put images in `~/.herdr-terminal-backgrounds/images/`. **Browse library images…** lists the files there by name. Click one to use it.
 
 ## Videos
 
-On the **Video** tab, **Choose videos…** accepts one or more local MP4, MOV, and M4V files with a video track that macOS can play. Use Command-click or Shift-click to select several. Playback follows the order returned by the file picker, then repeats the whole list. Every clip stays muted. Cancelling or choosing an unreadable clip keeps the current background.
+On the **Video** tab, **Choose videos…** accepts one or more local MP4, MOV, and M4V files with a video track that macOS can play. Use Command-click or Shift-click to select several. Playback follows the order returned by the file picker, then repeats the whole list. Every clip stays muted. Cancelling or choosing an unreadable clip keeps the current background. Video playback is disabled on translucent glass layouts because the pane mask overlaps translucent glass cards.
 
 **Play videos folder** reads `~/.herdr-terminal-backgrounds/videos/` and plays its videos in filename order, with `2.mov` before `10.mov`. Add numeric prefixes to set the order. The mod reads the folder each time you start playback and skips hidden files, subdirectories, and other formats. Both library buttons create their folder on first use.
 

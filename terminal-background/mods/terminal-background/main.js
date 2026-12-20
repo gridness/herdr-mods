@@ -7,6 +7,70 @@ const formats = { png: "png", jpg: "jpeg", jpeg: "jpeg", webp: "webp" };
 const maxBytes = 48 * 1024 * 1024;
 const maxPixels = 36_000_000;
 const shippedLayouts = new Set(["main", "terminals", "win98"]);
+const defaultGlassWallpaper = { image: "mods/herdr-glass-bg/presets/graphite.jpg", fit: "cover" };
+const glassLevels = [
+  { card: 0x40, pane: "#21252bbf" },
+  { card: 0x66, pane: "#21252bd9" },
+  { card: 0x99, pane: "#21252be6" },
+  { card: 0xc2, pane: "#21252bf0" },
+  { card: 0xeb, pane: "#21252bfa" },
+];
+
+function isTransparentColor(color) {
+  return typeof color === "string" && /^#[0-9a-f]{8}$/i.test(color) && color.slice(7).toLowerCase() === "00";
+}
+
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function isGlassLayout(layout) {
+  return isTransparentColor(layout?.colors?.background);
+}
+
+function defaultGlassPaneBackground(layout) {
+  const bg = findNode(layout, "sidebar")?.background;
+  if (typeof bg === "string" && /^#[0-9a-f]{8}$/i.test(bg)) {
+    const alpha = parseInt(bg.slice(7), 16);
+    const best = glassLevels.reduce((a, b) => Math.abs(b.card - alpha) < Math.abs(a.card - alpha) ? b : a);
+    return best.pane;
+  }
+  return "#21252bd9";
+}
+
+function savedGlassKey(name) {
+  return `saved-glass-bg:${name}`;
+}
+
+function readSavedGlassBackground(name) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(savedGlassKey(name)) ?? "null");
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function fallbackGlassWallpaper(layout) {
+  if (layout?.theme === "herdr-glass" || layout?.preview === "layouts/herdr-glass.svg") {
+    return defaultGlassWallpaper;
+  }
+  return null;
+}
+
+function saveGlassBackground(name, bg, layout) {
+  if (typeof bg?.image === "string" && bg.image.startsWith("/")) return;
+  localStorage.setItem(savedGlassKey(name), JSON.stringify(bg ?? fallbackGlassWallpaper(layout)));
+}
+
+function clearSavedGlassBackground(name) {
+  localStorage.removeItem(savedGlassKey(name));
+}
 
 async function player(command, ...args) {
   const app = appHome();
@@ -77,6 +141,7 @@ export default class TerminalBackground extends View {
     this.video = null;
     this.videoCount = 0;
     this.savedVideo = false;
+    this.isGlass = false;
     this.libraryImages = null;
     this.canPlayVideo = window()?.platform === "macos";
     this.mode = this.canPlayVideo && localStorage.getItem("media-tab") === "video" ? "video" : "image";
@@ -102,10 +167,19 @@ export default class TerminalBackground extends View {
         }
         if (!this.video) {
           const { layout, frame } = await readLayout(this.layoutName);
+          this.isGlass = isGlassLayout(layout);
           this.savedVideo = this.canPlayVideo && (layout.floating ?? []).some(block =>
             block.id === "terminal-background-video" && block.content?.mod === "terminal-background" &&
             block.content.props?.resume === true);
-          this.image = frame.background?.image ?? null;
+          if (this.isGlass && !this.savedVideo) this.mode = "image";
+          if (this.isGlass) {
+            const rootImg = typeof layout.background?.image === "string" && layout.background.image.startsWith("/")
+              ? layout.background.image
+              : null;
+            this.image = rootImg ?? frame.background?.image ?? null;
+          } else {
+            this.image = frame.background?.image ?? null;
+          }
         }
         this.ready = true;
       } catch (error) {
@@ -144,13 +218,37 @@ export default class TerminalBackground extends View {
           if (shared("layout") !== this.layoutName) throw new Error("The layout changed. Open Terminal background again.");
           const current = await readLayout(this.layoutName);
           if (video) {
+            if (isGlassLayout(current.layout)) {
+              throw new Error("Video backgrounds aren't supported on translucent glass layouts.");
+            }
             const t = theme();
             await player(action === "video-folder" ? "start-folder" : "start", this.layoutName, path, t.background, t.canvas, ...rest);
           } else {
-            if (path) await validateImage(path);
-            current.frame.background = path ? { image: path, fit: "cover" } : "background";
-            current.layout.terminal_opacity = path ? 0.68 : 1;
+            const glass = isGlassLayout(current.layout);
+            if (glass) {
+              if (path) {
+                await validateImage(path);
+                saveGlassBackground(this.layoutName, current.layout.background, current.layout);
+                current.layout.background = { image: path, fit: "cover" };
+              } else {
+                const restored = readSavedGlassBackground(this.layoutName) ?? fallbackGlassWallpaper(current.layout);
+                if (restored) current.layout.background = restored;
+                else delete current.layout.background;
+                clearSavedGlassBackground(this.layoutName);
+              }
+              if (current.frame.background && typeof current.frame.background === "object") {
+                current.frame.background = defaultGlassPaneBackground(current.layout);
+              }
+              current.layout.terminal_opacity = 0;
+            } else {
+              if (path) await validateImage(path);
+              current.frame.background = path ? { image: path, fit: "cover" } : "background";
+              current.layout.terminal_opacity = path ? 0.68 : 1;
+            }
             await writeTextFile(current.path, `${JSON.stringify(current.layout, null, 2)}\n`, current.original);
+            if (window()?.platform !== "windows") {
+              await exec("/usr/bin/touch", ["-h", current.path]).catch(() => {});
+            }
             this.image = path;
           }
         }
@@ -168,7 +266,7 @@ export default class TerminalBackground extends View {
     if (this.busy || !this.canPlayVideo || this.video || this.savedVideo) return;
     this.mode = mode;
     this.error = null;
-    localStorage.setItem("media-tab", mode);
+    if (!this.isGlass) localStorage.setItem("media-tab", mode);
     cx.notify();
   }
 
@@ -192,26 +290,29 @@ export default class TerminalBackground extends View {
     }
     const t = theme();
     const disabled = this.busy || !this.ready;
+    const library = this.libraryImages !== null;
+    const videoTab = this.mode === "video";
+    const hasVideo = this.video || this.savedVideo;
+    const videoBlocked = videoTab && this.isGlass && !hasVideo;
+    const actionDisabled = disabled || videoBlocked;
+    const action = hasVideo ? "stop" : videoTab ? "video" : "image";
     const icon = name => svg(`mods/workspace-chrome/${name}.svg`).size(14).flex_none();
     const clickable = (el, fn, off = false) => off ? el.opacity(0.55) :
       el.cursor_pointer().hover(s => s.bg(t.hover)).on_click(fn);
     const link = (id, label, fn) => clickable(h_flex().id(id).h(30).px(6).items_center().rounded(4)
       .text_color(t.muted).child(label), fn, disabled);
-    const primary = (label, action) => h_flex().id("primary").h(32).px(12).items_center().rounded(6)
+    const primary = (label, act) => h_flex().id("primary").h(32).px(12).items_center().rounded(6)
       .bg(t.solid).text_color(t.solid_foreground).font_medium().child(this.busy ? "Working…" : label)
-      .when(disabled, el => el.opacity(0.55))
-      .when(!disabled, el => el.cursor_pointer().hover(s => s.opacity(0.85)).on_click((_e, cx) => this.change(cx, action)));
+      .when(actionDisabled, el => el.opacity(0.55))
+      .when(!actionDisabled, el => el.cursor_pointer().hover(s => s.opacity(0.85)).on_click((_e, cx) => this.change(cx, act)));
     const tab = (mode, label) => h_flex().id(`tab-${mode}`).h(29).px(2).items_center().border_b(2)
       .border_color(this.mode === mode ? t.foreground : "#00000000")
       .text_color(this.mode === mode ? t.foreground : t.muted).font_medium().child(label)
       .when(!this.busy, el => el.cursor_pointer().on_click((_e, cx) => this.selectMode(cx, mode)));
     const back = (_e, cx) => { this.libraryImages = null; this.error = null; cx.notify(); };
-    const library = this.libraryImages !== null;
-    const videoTab = this.mode === "video";
-    const hasVideo = this.video || this.savedVideo;
-    const action = hasVideo ? "stop" : videoTab ? "video" : "image";
     const status = this.videoCount > 1 ? `Looping playlist · ${this.videoCount} videos` :
       this.video ? `Looping · ${this.video.split("/").pop()}` : this.savedVideo ? "Saved video selection" :
+      videoBlocked ? "Video backgrounds aren't supported on translucent glass layouts" :
       videoTab ? "MP4, MOV or M4V · muted, looping playback" :
       this.image ? this.image.split("/").pop() : "PNG, JPEG or WebP";
     const header = h_flex().h(24).gap(6).items_center().flex_none()
@@ -231,7 +332,7 @@ export default class TerminalBackground extends View {
             (_e, cx) => this.change(cx, "image", path), disabled))));
     }
     return view.on_key_down((e, cx) => {
-      if (!disabled && e.key === "enter") {
+      if (!actionDisabled && e.key === "enter") {
         cx.stop_propagation();
         this.change(cx, action);
       } else if (!hasVideo && this.canPlayVideo && (e.key === "left" || e.key === "right")) {
@@ -247,7 +348,7 @@ export default class TerminalBackground extends View {
         .when(!hasVideo && !videoTab && Boolean(this.image), el => el.child(link("remove", "Remove",
           (_e, cx) => this.change(cx, "remove")))))
       .child(h_flex().items_center().justify_between()
-        .child(hasVideo ? div() : videoTab ?
+        .child(hasVideo || videoBlocked ? div() : videoTab ?
           link("video-folder", "Play videos folder", (_e, cx) => this.change(cx, "video-folder")).tooltip("~/.herdr-terminal-backgrounds/videos") :
           link("library-images", "Browse library images…", (_e, cx) => this.change(cx, "library-images")).tooltip("~/.herdr-terminal-backgrounds/images"))
         .child(primary(hasVideo ? "Stop video" : videoTab ? "Choose videos…" : "Choose image…", action)));
