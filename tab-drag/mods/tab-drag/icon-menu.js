@@ -115,7 +115,6 @@ export default class IconMenuView {
       .w_full()
       .min_h(0)
       .p(5)
-      .bg(t.popover)
       .text_size(12.8)
       .on_key_down((e, cx) => {
         if (e.key === "escape") {

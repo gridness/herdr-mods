@@ -751,7 +751,7 @@ export default class SpacesView {
     return out.filter((r) => this.shown.has(r.w.id));
   }
 
-  grouped(t, collapsed, sp, ms, colors, drag, activeTarget, iconPrefs, treeStyle) {
+  grouped(t, collapsed, sp, ms, colors, drag, activeTarget, iconPrefs, treeStyle, cardBg) {
     const rows = this.ordered(sp, ms);
     const fromIndex = this.pressed === null ? -1 : sp.findIndex((s) => s.id === this.pressed);
     const draw = (r) => {
@@ -782,7 +782,7 @@ export default class SpacesView {
         .child(collapsed ? "…" : "Loading…");
 
     if (!collapsed && treeStyle) {
-      return this.cards(t, rows, remote, loading, fromIndex, sp, colors, drag, activeTarget, iconPrefs);
+      return this.cards(t, rows, remote, loading, fromIndex, sp, colors, drag, activeTarget, iconPrefs, cardBg);
     }
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
@@ -1056,7 +1056,7 @@ export default class SpacesView {
   }
 
   // Tree style (`props.style === "tree"`): one rounded card per machine with vertical guide lines.
-  cards(t, rows, remote, loading, fromIndex, sp, colors, drag, activeTarget, iconPrefs) {
+  cards(t, rows, remote, loading, fromIndex, sp, colors, drag, activeTarget, iconPrefs, cardBg) {
     const localLabel = localMachineLabel(window()?.platform);
     const localLower = localMachineLabel(window()?.platform, { lower: true });
     return [null, ...remote].map((m, n) => {
@@ -1258,7 +1258,7 @@ export default class SpacesView {
         .id(`card-${m ?? "local"}`)
         .flex_none()
         .rounded(10)
-        .bg(t.surface)
+        .bg(cardBg ?? t.surface)
         .border_1()
         .border_color(t.border)
         .on_mouse_move((_e, cx) => {
@@ -1758,13 +1758,16 @@ export default class SpacesView {
     const t = theme();
     const modProps = props() ?? {};
     const treeStyle = modProps.style === "tree";
+    const cardBg = typeof modProps.cardBg === "string"
+      ? (modProps.cardBg.startsWith("#") ? modProps.cardBg : (t[modProps.cardBg] ?? t.surface))
+      : t.surface;
     const iconPrefs = this.syncIconPrefs();
     const root = layout();
     const node = findNode(root, SIDEBAR.id);
     const width = node?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
     const narrow = !expanded(width);
     const mac = window()?.platform === "macos";
-    const searchRow = mac && !narrow && !window()?.fullscreen;
+    const searchRow = modProps.search !== false && mac && !narrow && !window()?.fullscreen;
 
     const drag = getActiveDrag();
     const activeTarget = drag ? getDropTarget(drag.id) : null;
@@ -1806,7 +1809,7 @@ export default class SpacesView {
     }
     if (changed) setShared("space.colors", colors);
 
-    const spaceRows = this.grouped(t, narrow, sp, ms, colors, drag, activeTarget, iconPrefs, treeStyle);
+    const spaceRows = this.grouped(t, narrow, sp, ms, colors, drag, activeTarget, iconPrefs, treeStyle, cardBg);
     const active = sp.find((s) => s.active)?.id;
     if (active !== this.revealed || this.activeAt !== this.revealedAt || this.narrow !== narrow) {
       this.revealed = active;

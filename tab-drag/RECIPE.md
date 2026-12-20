@@ -51,14 +51,16 @@ Duplicate a shipped layout (such as `main`) before editing. In `~/.config/herdr-
 }
 ```
 
-To draw `spaces-tree`-style rounded machine cards with vertical guide lines, add `"style": "tree"` to the `spaces` block `props`:
+To draw `spaces-tree`-style rounded machine cards with vertical guide lines, add `"style": "tree"` to the `spaces` block `props`. For layouts that already have a search trigger in their header or use translucent glass sidebars, you can also pass `"search": false` (hides the macOS **Search or run** row) and `"cardBg"` (a theme token name or `#rrggbb[aa]` fill for tree cards, defaulting to `surface`):
 
 ```json
 {
   "mod": "tab-drag",
   "props": {
     "role": "spaces",
-    "style": "tree"
+    "style": "tree",
+    "search": false,
+    "cardBg": "#ffffff0d"
   }
 }
 ```

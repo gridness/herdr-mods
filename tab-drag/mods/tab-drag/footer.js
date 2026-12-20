@@ -248,7 +248,6 @@ export class MachinesMenuView {
       .w_full()
       .min_h(0)
       .p(5)
-      .bg(t.popover)
       .text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, (el) => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {
