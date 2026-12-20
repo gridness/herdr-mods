@@ -105,7 +105,7 @@ If your layout uses a custom Spaces sidebar mod (such as `spaces-tree`), keep yo
 
 - Read `shared("tab-drag.active")`:
   `{ id, tabId, spaceId, machine, label, tabCount, leadCwd, outsideBar } | null`
-- Write `setShared("tab-drag.target", target)` on hover enter/move over a valid **Drop Target**:
+- Write `setShared("tab-drag.target", target)` when the cursor enters a valid **Drop Target** (hit-test via `on_window_mouse_move` using `local_position`/`bounds`, because GPUI suppresses `on_hover`/`on_mouse_move` across blocks while dragging):
   - Existing same-machine space (`space.id !== drag.spaceId && (space.machine ?? null) === (drag.machine ?? null)`):
     `{ dragId: drag.id, kind: "space", spaceId: space.id }`
   - New space (`drag.tabCount > 1` and matching machine):
@@ -115,7 +115,7 @@ If your layout uses a custom Spaces sidebar mod (such as `spaces-tree`), keep yo
 ### Files & Herdr APIs
 
 - Ships `mod.json`, `main.js` (role router), `tabs.js` (adapted from Herdr App `sheet-tabs`), `spaces.js` (adapted from Herdr App 0.1.20 `sheet-side` Spaces with optional `style: "tree"` cards and OS icons), `footer.js` (sidebar footer and machines switcher popup), `sidebar.js` (adapted from `sheet-tabs`/`sheet-side` sidebar helpers), `ghost.js` (cursor-following drag preview pill), `icon-menu.js` (right-click machine icon picker popup), `os.js` (OS parsing, local label, probing, caching, shared sync, overrides, and `os_icons` reconciliation), `hover.js` (pure **Drop Target** and slot hover helpers), `protocol.js` (**Drag Protocol** + transfer runner), `icons/{macos,linux,windows,bsd}.svg` (`NOTICE` lists attributions), and `transfer.py` (zero-dependency Python 3 JSON-RPC client for `hc connect`).
-- Uses `spaces`, `machines`, `panes`, `focused`, `keys`, `run`, `openOverlay`, `closeOverlay`, `exec`, `hc`, `notify`, `theme`, `shared`, `setShared`, `watchFolder`, `window`, `layout`, `layoutOptions`, `settings`, `props`, `appHome`, and `checking` from `"herdr"`, plus `Button`, `Scrollbar`, `ScrollHandle`, `on_window_mouse_move`, `on_window_mouse_up`, `on_hover`, `on_mouse_move`, and `on_key_down` from `gpui-kit` / `gpui-base`.
+- Uses `spaces`, `machines`, `panes`, `focused`, `keys`, `run`, `openOverlay`, `closeOverlay`, `exec`, `hc`, `notify`, `theme`, `shared`, `setShared`, `watchFolder`, `window`, `layout`, `layoutOptions`, `settings`, `props`, `appHome`, and `checking` from `"herdr"`, plus `Button`, `Scrollbar`, `ScrollHandle`, `on_window_mouse_move`, `on_window_mouse_up`, `on_mouse_move`, and `on_key_down` from `gpui-kit` / `gpui-base`.
 - Uses Herdr's shipped assets under `mods/sheet-tabs/`, `mods/workspace-chrome/`, `mods/pane/`, `mods/files/`, `mods/changes/`, `mods/tabs/`, and `frame/welcome/herdr.png`, and opens the shipped `sheet-side` space context menu.
 
 ## Watch out

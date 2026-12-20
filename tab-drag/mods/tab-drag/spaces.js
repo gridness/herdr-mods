@@ -33,8 +33,10 @@ import {
   canDropOnSpace,
   canDropNewSpace,
   dragHeaderLabel,
+  isInsideLocalBounds,
   isNewSpaceSlotTargeted,
   isOutsideDrag,
+  isPointInBounds,
   sameHoverTarget,
 } from "./protocol.js";
 import {
@@ -249,6 +251,7 @@ export default class SpacesView {
     this.over = null;
     this.dropHover = null;
     this.unfoldHover = null;
+    this.listBounds = null;
     this.unfoldTask = null;
     this.unfoldSeq = 0;
     this.scroll = ScrollHandle.new();
@@ -330,6 +333,10 @@ export default class SpacesView {
       cx.notify();
     });
     cx.notify();
+  }
+
+  hitInList(e) {
+    return isInsideLocalBounds(e) && isPointInBounds(e?.position, this.listBounds);
   }
 
   setHoverTarget(target, cx) {
@@ -836,23 +843,14 @@ export default class SpacesView {
         )
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
-        .on_hover((on, cx) => {
-          const active = this.activeOutsideDrag();
-          if (on && folded && active && (active.machine ?? null) === (m ?? null)) {
-            this.startUnfoldHover(m ?? null, active.id, cx);
-          } else if (!on && this.unfoldHover?.machine === (m ?? null)) {
-            if (this.cancelUnfoldHover()) cx.notify();
-          }
-        })
-        .on_mouse_move((_e, cx) => {
+        .on_window_mouse_move((e, cx) => {
           const active = this.activeOutsideDrag();
           if (!active) return;
-          cx.stop_propagation();
-          if (folded && (active.machine ?? null) === (m ?? null)) {
-            this.clearHoverIf(() => true, cx);
+          const hit = this.hitInList(e);
+          if (hit && folded && (active.machine ?? null) === (m ?? null) && this.dropHover?.slot !== "machine-add") {
             this.startUnfoldHover(m ?? null, active.id, cx);
-          } else {
-            this.clearDragHover(cx);
+          } else if (!hit && this.unfoldHover?.machine === (m ?? null)) {
+            if (this.cancelUnfoldHover()) cx.notify();
           }
         })
         .on_click((_e, cx) => {
@@ -921,22 +919,17 @@ export default class SpacesView {
                   .border_color(machineAddTargeted ? t.accent : "#00000000")
                   .when(machineAddTargeted, (b) => b.bg(withAlpha(t.accent, "24")).text_color(t.foreground))
                   .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                  .on_hover((on, cx) => {
-                    const active = this.activeOutsideDrag();
-                    if (on && active && canDropNewSpace(active, m ?? null)) {
-                      this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: m ?? null, slot: "machine-add" }, cx);
-                    } else if (!on) {
-                      this.clearHoverIf((cur) => cur.kind === "new-space" && cur.slot === "machine-add" && (cur.machine ?? null) === (m ?? null), cx);
-                    }
-                  })
-                  .on_mouse_move((_e, cx) => {
+                  .on_window_mouse_move((e, cx) => {
                     const active = this.activeOutsideDrag();
                     if (!active) return;
-                    cx.stop_propagation();
-                    if (canDropNewSpace(active, m ?? null)) {
-                      this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: m ?? null, slot: "machine-add" }, cx);
+                    if (this.hitInList(e)) {
+                      if (canDropNewSpace(active, m ?? null)) {
+                        this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: m ?? null, slot: "machine-add" }, cx);
+                      } else {
+                        this.clearDragHover(cx);
+                      }
                     } else {
-                      this.clearDragHover(cx);
+                      this.clearHoverIf((cur) => cur.kind === "new-space" && cur.slot === "machine-add" && (cur.machine ?? null) === (m ?? null), cx);
                     }
                   })
                   .on_click((_e, cx) => {
@@ -965,22 +958,17 @@ export default class SpacesView {
         .text_size(12)
         .text_color(machineEmptyTargeted ? t.foreground : t.dim)
         .when(!machineEmptyTargeted && !tabDragging, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
-        .on_hover((on, cx) => {
-          const active = this.activeOutsideDrag();
-          if (on && active && canDropNewSpace(active, m ?? null)) {
-            this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: m ?? null, slot: "machine-empty" }, cx);
-          } else if (!on) {
-            this.clearHoverIf((cur) => cur.kind === "new-space" && cur.slot === "machine-empty" && (cur.machine ?? null) === (m ?? null), cx);
-          }
-        })
-        .on_mouse_move((_e, cx) => {
+        .on_window_mouse_move((e, cx) => {
           const active = this.activeOutsideDrag();
           if (!active) return;
-          cx.stop_propagation();
-          if (canDropNewSpace(active, m ?? null)) {
-            this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: m ?? null, slot: "machine-empty" }, cx);
+          if (this.hitInList(e)) {
+            if (canDropNewSpace(active, m ?? null)) {
+              this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: m ?? null, slot: "machine-empty" }, cx);
+            } else {
+              this.clearDragHover(cx);
+            }
           } else {
-            this.clearDragHover(cx);
+            this.clearHoverIf((cur) => cur.kind === "new-space" && cur.slot === "machine-empty" && (cur.machine ?? null) === (m ?? null), cx);
           }
         })
         .on_click(() => {
@@ -1102,23 +1090,14 @@ export default class SpacesView {
         .when(unfolding, (el) => el.bg(withAlpha(t.accent, "20")))
         .cursor_pointer()
         .hover((s) => s.text_color(t.foreground))
-        .on_hover((on, cx) => {
-          const active = this.activeOutsideDrag();
-          if (on && folded && active && (active.machine ?? null) === (m ?? null)) {
-            this.startUnfoldHover(m ?? null, active.id, cx);
-          } else if (!on && this.unfoldHover?.machine === (m ?? null)) {
-            if (this.cancelUnfoldHover()) cx.notify();
-          }
-        })
-        .on_mouse_move((_e, cx) => {
+        .on_window_mouse_move((e, cx) => {
           const active = this.activeOutsideDrag();
           if (!active) return;
-          cx.stop_propagation();
-          if (folded && (active.machine ?? null) === (m ?? null)) {
-            this.clearHoverIf(() => true, cx);
+          const hit = this.hitInList(e);
+          if (hit && folded && (active.machine ?? null) === (m ?? null) && this.dropHover?.slot !== "machine-add") {
             this.startUnfoldHover(m ?? null, active.id, cx);
-          } else {
-            this.clearDragHover(cx);
+          } else if (!hit && this.unfoldHover?.machine === (m ?? null)) {
+            if (this.cancelUnfoldHover()) cx.notify();
           }
         })
         .on_click((_e, cx) => {
@@ -1189,22 +1168,17 @@ export default class SpacesView {
               .when(machineAddTargeted, (b) => b.bg(withAlpha(t.accent, "24")).text_color(t.foreground))
               .when(!machineAddTargeted, (b) => b.text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)))
               .tooltip(`New space on ${m ?? localLower}`)
-              .on_hover((on, cx) => {
-                const active = this.activeOutsideDrag();
-                if (on && active && canDropNewSpace(active, m ?? null)) {
-                  this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: m ?? null, slot: "machine-add" }, cx);
-                } else if (!on) {
-                  this.clearHoverIf((cur) => cur.kind === "new-space" && cur.slot === "machine-add" && (cur.machine ?? null) === (m ?? null), cx);
-                }
-              })
-              .on_mouse_move((_e, cx) => {
+              .on_window_mouse_move((e, cx) => {
                 const active = this.activeOutsideDrag();
                 if (!active) return;
-                cx.stop_propagation();
-                if (canDropNewSpace(active, m ?? null)) {
-                  this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: m ?? null, slot: "machine-add" }, cx);
+                if (this.hitInList(e)) {
+                  if (canDropNewSpace(active, m ?? null)) {
+                    this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: m ?? null, slot: "machine-add" }, cx);
+                  } else {
+                    this.clearDragHover(cx);
+                  }
                 } else {
-                  this.clearDragHover(cx);
+                  this.clearHoverIf((cur) => cur.kind === "new-space" && cur.slot === "machine-add" && (cur.machine ?? null) === (m ?? null), cx);
                 }
               })
               .on_click((_e, cx) => {
@@ -1261,12 +1235,6 @@ export default class SpacesView {
         .bg(cardBg ?? t.surface)
         .border_1()
         .border_color(t.border)
-        .on_mouse_move((_e, cx) => {
-          if (this.activeOutsideDrag()) {
-            cx.stop_propagation();
-            this.clearDragHover(cx);
-          }
-        })
         .when(body.length > 0, (el) => el.pb(5))
         .child(head)
         .children(guidance)
@@ -1319,22 +1287,17 @@ export default class SpacesView {
       .pl(INDENT)
       .pr(5)
       .children(guide(LINE, "end", 28, lineColor(t)))
-      .on_hover((on, cx) => {
-        const active = this.activeOutsideDrag();
-        if (on && active && canDropNewSpace(active, m ?? null)) {
-          this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: m ?? null, slot: "machine-empty" }, cx);
-        } else if (!on) {
-          this.clearHoverIf((cur) => cur.kind === "new-space" && cur.slot === "machine-empty" && (cur.machine ?? null) === (m ?? null), cx);
-        }
-      })
-      .on_mouse_move((_e, cx) => {
+      .on_window_mouse_move((e, cx) => {
         const active = this.activeOutsideDrag();
         if (!active) return;
-        cx.stop_propagation();
-        if (canDropNewSpace(active, m ?? null)) {
-          this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: m ?? null, slot: "machine-empty" }, cx);
+        if (this.hitInList(e)) {
+          if (canDropNewSpace(active, m ?? null)) {
+            this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: m ?? null, slot: "machine-empty" }, cx);
+          } else {
+            this.clearDragHover(cx);
+          }
         } else {
-          this.clearDragHover(cx);
+          this.clearHoverIf((cur) => cur.kind === "new-space" && cur.slot === "machine-empty" && (cur.machine ?? null) === (m ?? null), cx);
         }
       })
       .child(
@@ -1390,11 +1353,16 @@ export default class SpacesView {
             .when(fromIndex > i, (line) => line.top(0)),
         ),
       )
-      .on_hover((hovered, cx) => {
+      .on_window_mouse_move((e, cx) => {
         const active = this.activeOutsideDrag();
-        if (hovered && active && canDropOnSpace(active, w)) {
-          this.setHoverTarget({ dragId: active.id, kind: "space", spaceId: w.id }, cx);
-        } else if (!hovered) {
+        if (!active) return;
+        if (this.hitInList(e)) {
+          if (canDropOnSpace(active, w)) {
+            this.setHoverTarget({ dragId: active.id, kind: "space", spaceId: w.id }, cx);
+          } else {
+            this.clearDragHover(cx);
+          }
+        } else {
           this.clearHoverIf((cur) => cur.kind === "space" && cur.spaceId === w.id, cx);
         }
       })
@@ -1404,16 +1372,6 @@ export default class SpacesView {
         this.over = w.id;
       })
       .on_mouse_move((_e, cx) => {
-        const active = this.activeOutsideDrag();
-        if (active) {
-          cx.stop_propagation();
-          if (canDropOnSpace(active, w)) {
-            this.setHoverTarget({ dragId: active.id, kind: "space", spaceId: w.id }, cx);
-          } else {
-            this.clearDragHover(cx);
-          }
-          return;
-        }
         if (getActiveDrag() || this.pressed === null) return;
         const source = sp.find((s) => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
@@ -1539,11 +1497,16 @@ export default class SpacesView {
             .when(fromIndex > i, (line) => line.top(0)),
         ),
       )
-      .on_hover((hovered, cx) => {
+      .on_window_mouse_move((e, cx) => {
         const active = this.activeOutsideDrag();
-        if (hovered && active && canDropOnSpace(active, w)) {
-          this.setHoverTarget({ dragId: active.id, kind: "space", spaceId: w.id }, cx);
-        } else if (!hovered) {
+        if (!active) return;
+        if (this.hitInList(e)) {
+          if (canDropOnSpace(active, w)) {
+            this.setHoverTarget({ dragId: active.id, kind: "space", spaceId: w.id }, cx);
+          } else {
+            this.clearDragHover(cx);
+          }
+        } else {
           this.clearHoverIf((cur) => cur.kind === "space" && cur.spaceId === w.id, cx);
         }
       })
@@ -1553,16 +1516,6 @@ export default class SpacesView {
         this.over = w.id;
       })
       .on_mouse_move((_e, cx) => {
-        const active = this.activeOutsideDrag();
-        if (active) {
-          cx.stop_propagation();
-          if (canDropOnSpace(active, w)) {
-            this.setHoverTarget({ dragId: active.id, kind: "space", spaceId: w.id }, cx);
-          } else {
-            this.clearDragHover(cx);
-          }
-          return;
-        }
         if (getActiveDrag() || this.pressed === null) return;
         const source = sp.find((s) => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
@@ -1636,22 +1589,17 @@ export default class SpacesView {
         .when(!targeted && w.active, (el) => el.bg(t.selected))
         .when(!targeted && !w.active && !tabDragging, (el) => el.hover((s) => s.bg(t.hover)))
         .when(tabDragging && !droppable, (el) => el.opacity(0.45))
-        .on_hover((hovered, cx) => {
-          const active = this.activeOutsideDrag();
-          if (hovered && active && canDropOnSpace(active, w)) {
-            this.setHoverTarget({ dragId: active.id, kind: "space", spaceId: w.id }, cx);
-          } else if (!hovered) {
-            this.clearHoverIf((cur) => cur.kind === "space" && cur.spaceId === w.id, cx);
-          }
-        })
-        .on_mouse_move((_e, cx) => {
+        .on_window_mouse_move((e, cx) => {
           const active = this.activeOutsideDrag();
           if (!active) return;
-          cx.stop_propagation();
-          if (canDropOnSpace(active, w)) {
-            this.setHoverTarget({ dragId: active.id, kind: "space", spaceId: w.id }, cx);
+          if (this.hitInList(e)) {
+            if (canDropOnSpace(active, w)) {
+              this.setHoverTarget({ dragId: active.id, kind: "space", spaceId: w.id }, cx);
+            } else {
+              this.clearDragHover(cx);
+            }
           } else {
-            this.clearDragHover(cx);
+            this.clearHoverIf((cur) => cur.kind === "space" && cur.spaceId === w.id, cx);
           }
         })
         .on_click(() => {
@@ -1680,7 +1628,7 @@ export default class SpacesView {
     );
   }
 
-  newSpaceZone(t, collapsed, drag, activeTarget, treeStyle) {
+  newSpaceZone(t, collapsed, drag, activeTarget, treeStyle, cardBg) {
     const targeted = this.isNewSpaceTargeted(activeTarget, "zone");
     return v_flex()
       .id("drop-new-space")
@@ -1688,22 +1636,17 @@ export default class SpacesView {
       .min_h(collapsed ? 34 : 44)
       .when(!treeStyle || collapsed, (el) => el.mt(6))
       .when(collapsed, (el) => el.items_center())
-      .on_hover((hovered, cx) => {
-        const active = this.activeOutsideDrag();
-        if (hovered && active && canDropNewSpace(active)) {
-          this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: active.machine ?? null, slot: "zone" }, cx);
-        } else if (!hovered) {
-          this.clearHoverIf((cur) => cur.kind === "new-space" && cur.slot === "zone", cx);
-        }
-      })
-      .on_mouse_move((_e, cx) => {
+      .on_window_mouse_move((e, cx) => {
         const active = this.activeOutsideDrag();
         if (!active) return;
-        cx.stop_propagation();
-        if (canDropNewSpace(active)) {
-          this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: active.machine ?? null, slot: "zone" }, cx);
+        if (this.hitInList(e)) {
+          if (canDropNewSpace(active)) {
+            this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: active.machine ?? null, slot: "zone" }, cx);
+          } else {
+            this.clearDragHover(cx);
+          }
         } else {
-          this.clearDragHover(cx);
+          this.clearHoverIf((cur) => cur.kind === "new-space" && cur.slot === "zone", cx);
         }
       })
       .child(
@@ -1715,7 +1658,7 @@ export default class SpacesView {
           .rounded(treeStyle && !collapsed ? 10 : 7)
           .border_1()
           .border_color(targeted ? t.accent : t.border)
-          .bg(targeted ? withAlpha(t.accent, "24") : treeStyle && !collapsed ? t.surface : t.chrome)
+          .bg(targeted ? withAlpha(t.accent, "24") : treeStyle && !collapsed ? (cardBg ?? t.surface) : t.chrome)
           .text_size(12)
           .text_color(targeted ? t.foreground : t.dim)
           .child(svg("mods/workspace-chrome/plus.svg").size(collapsed ? 11 : 12).flex_none())
@@ -1738,9 +1681,6 @@ export default class SpacesView {
       .text_color(t.dim)
       .hover((s) => s.bg(t.selected).text_color(t.foreground))
       .cursor_pointer()
-      .on_mouse_move((_e, cx) => {
-        if (this.activeOutsideDrag()) this.clearDragHover(cx);
-      })
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click(() => {
         if (!getActiveDrag()) run("app.palette");
@@ -1830,9 +1770,7 @@ export default class SpacesView {
       .on_window_mouse_move((e, cx) => {
         if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
         if (!this.dropHover && !this.unfoldHover) return;
-        const lp = e.local_position;
-        const b = e.bounds;
-        if (!lp || !b || lp.x < 0 || lp.y < 0 || lp.x > b.width || lp.y > b.height) {
+        if (!isInsideLocalBounds(e)) {
           this.clearDragHover(cx);
         }
       })
@@ -1850,9 +1788,6 @@ export default class SpacesView {
           .font_medium()
           .text_color(showDragHint ? t.accent : t.dim)
           .when(narrow, (el) => el.justify_center().px(0))
-          .on_mouse_move((_e, cx) => {
-            if (this.activeOutsideDrag()) this.clearDragHover(cx);
-          })
           .when(!narrow, (el) =>
             el.child(
               div()
@@ -1876,22 +1811,17 @@ export default class SpacesView {
               .when(!headerNewTargeted, (el) => el.text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)))
               .cursor_pointer()
               .tooltip("New space")
-              .on_hover((hovered, cx) => {
-                const active = this.activeOutsideDrag();
-                if (hovered && active && canDropNewSpace(active)) {
-                  this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: active.machine ?? null, slot: "header" }, cx);
-                } else if (!hovered) {
-                  this.clearHoverIf((cur) => cur.kind === "new-space" && cur.slot === "header", cx);
-                }
-              })
-              .on_mouse_move((_e, cx) => {
+              .on_window_mouse_move((e, cx) => {
                 const active = this.activeOutsideDrag();
                 if (!active) return;
-                cx.stop_propagation();
-                if (canDropNewSpace(active)) {
-                  this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: active.machine ?? null, slot: "header" }, cx);
+                if (isInsideLocalBounds(e)) {
+                  if (canDropNewSpace(active)) {
+                    this.setHoverTarget({ dragId: active.id, kind: "new-space", machine: active.machine ?? null, slot: "header" }, cx);
+                  } else {
+                    this.clearDragHover(cx);
+                  }
                 } else {
-                  this.clearDragHover(cx);
+                  this.clearHoverIf((cur) => cur.kind === "new-space" && cur.slot === "header", cx);
                 }
               })
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -1903,26 +1833,36 @@ export default class SpacesView {
       )
       .child(
         v_flex()
-          .id("sheet-spaces")
+          .id("sheet-spaces-wrap")
           .flex_1()
           .min_h(0)
-          .px(narrow ? 0 : 8)
-          .when(!narrow && treeStyle, (el) => el.gap(8).pb(14))
-          .overflow_y_scrollbar()
-          .mode("hover")
-          .track_scroll(this.scroll)
-          .on_mouse_move((_e, cx) => {
-            // Hovering gaps or padding outside valid Drop Targets clears hover rather than creating a space.
-            if (this.activeOutsideDrag()) this.clearDragHover(cx);
+          .on_window_mouse_move((e, cx) => {
+            if (!this.activeOutsideDrag()) return;
+            this.listBounds = e.bounds;
+            if (!isInsideLocalBounds(e)) {
+              this.clearHoverIf((cur) => cur.kind === "space" || cur.slot !== "header", cx);
+              if (this.cancelUnfoldHover()) cx.notify();
+            }
           })
-          .on_size_change((_size, cx) => {
-            if (this.activeAt < 0) return;
-            this.revealSpace();
-            cx.notify();
-          })
-          .on_mouse_up("left", (_e, cx) => this.cancelSpaceDrag(cx))
-          .children(spaceRows)
-          .when(allowNewSpace, (el) => el.child(this.newSpaceZone(t, narrow, drag, activeTarget, treeStyle))),
+          .child(
+            v_flex()
+              .id("sheet-spaces")
+              .flex_1()
+              .min_h(0)
+              .px(narrow ? 0 : 8)
+              .when(!narrow && treeStyle, (el) => el.gap(8).pb(14))
+              .overflow_y_scrollbar()
+              .mode("hover")
+              .track_scroll(this.scroll)
+              .on_size_change((_size, cx) => {
+                if (this.activeAt < 0) return;
+                this.revealSpace();
+                cx.notify();
+              })
+              .on_mouse_up("left", (_e, cx) => this.cancelSpaceDrag(cx))
+              .children(spaceRows)
+              .when(allowNewSpace, (el) => el.child(this.newSpaceZone(t, narrow, drag, activeTarget, treeStyle, cardBg))),
+          ),
       );
   }
 }

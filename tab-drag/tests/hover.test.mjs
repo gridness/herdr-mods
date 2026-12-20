@@ -5,8 +5,10 @@ import {
   canDropNewSpace,
   canDropOnSpace,
   dragHeaderLabel,
+  isInsideLocalBounds,
   isNewSpaceSlotTargeted,
   isOutsideDrag,
+  isPointInBounds,
   sameDropTarget,
   sameHoverTarget,
   toProtocolTarget,
@@ -68,4 +70,19 @@ test("new-space slot disambiguation highlights only the hovered control while ke
   assert.equal(isNewSpaceSlotTargeted(remoteWire, hoverMachineEmpty, "machine-empty", "vps"), true);
   assert.equal(isNewSpaceSlotTargeted(remoteWire, hoverMachineEmpty, "machine-empty", null), false);
   assert.equal(isNewSpaceSlotTargeted(remoteWire, hoverMachineEmpty, "machine-add", "vps"), false);
+});
+
+test("isInsideLocalBounds and isPointInBounds hit-test window mouse move events accurately", () => {
+  assert.equal(isInsideLocalBounds(null), false);
+  assert.equal(isInsideLocalBounds({ local_position: { x: 10, y: 15 }, bounds: { x: 20, y: 100, width: 220, height: 30 } }), true);
+  assert.equal(isInsideLocalBounds({ local_position: { x: 0, y: 0 }, bounds: { x: 20, y: 100, width: 220, height: 30 } }), true);
+  assert.equal(isInsideLocalBounds({ local_position: { x: -1, y: 15 }, bounds: { x: 20, y: 100, width: 220, height: 30 } }), false);
+  assert.equal(isInsideLocalBounds({ local_position: { x: 10, y: 31 }, bounds: { x: 20, y: 100, width: 220, height: 30 } }), false);
+  assert.equal(isInsideLocalBounds({ local_position: { x: 10, y: 15 }, bounds: { x: 20, y: 100, width: 0, height: 30 } }), false);
+
+  const viewport = { x: 10, y: 80, width: 250, height: 300 };
+  assert.equal(isPointInBounds({ x: 120, y: 200 }, viewport), true);
+  assert.equal(isPointInBounds({ x: 120, y: 79 }, viewport), false);
+  assert.equal(isPointInBounds({ x: 120, y: 381 }, viewport), false);
+  assert.equal(isPointInBounds({ x: 120, y: 200 }, null), true);
 });

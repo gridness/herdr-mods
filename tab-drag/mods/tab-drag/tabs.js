@@ -41,6 +41,7 @@ import {
   getActiveDrag,
   setActiveDrag,
   getDropTarget,
+  isInsideLocalBounds,
   clearDragProtocol,
   performTabTransfer,
   focusTransferredTab,
@@ -547,8 +548,8 @@ export default class TabsView {
           };
           this.overTabId = c.id;
         })
-        .on_mouse_move((_e, cx) => {
-          if (this.press?.started && !this.press.outsideBar && this.overTabId !== c.id) {
+        .on_window_mouse_move((e, cx) => {
+          if (this.press?.started && !this.press.outsideBar && isInsideLocalBounds(e) && this.overTabId !== c.id) {
             this.overTabId = c.id;
             cx.notify();
           }

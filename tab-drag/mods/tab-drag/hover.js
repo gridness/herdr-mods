@@ -61,3 +61,20 @@ export function isNewSpaceSlotTargeted(activeTarget, dropHover, slot, machine = 
   if (machine !== undefined && (dropHover.machine ?? null) !== (machine ?? null)) return false;
   return true;
 }
+
+export function isInsideLocalBounds(event) {
+  const lp = event?.local_position;
+  const b = event?.bounds;
+  if (!lp || !b || b.width <= 0 || b.height <= 0) return false;
+  return lp.x >= 0 && lp.y >= 0 && lp.x <= b.width && lp.y <= b.height;
+}
+
+export function isPointInBounds(point, bounds) {
+  if (!point || !bounds || bounds.width <= 0 || bounds.height <= 0) return true;
+  return (
+    point.x >= bounds.x &&
+    point.y >= bounds.y &&
+    point.x <= bounds.x + bounds.width &&
+    point.y <= bounds.y + bounds.height
+  );
+}
