@@ -1,5 +1,11 @@
-Mozilla Public License Version 2.0
-==================================
+King Public License No Claude Version 1.0 (KPLNC-1.0)
+=====================================================
+
+SPDX-License-Identifier: LicenseRef-KPLNC-1.0
+
+Note: This license is a modified version that differs from the Mozilla
+Public License, v. 2.0, and incorporates the No Claude Exclusion from
+MITNC-1.0 as Exhibit B.
 
 1. Definitions
 --------------
@@ -22,14 +28,10 @@ Mozilla Public License Version 2.0
     including portions thereof.
 
 1.5. "Incompatible With Secondary Licenses"
-    means
-
-    (a) that the initial Contributor has attached the notice described
-        in Exhibit B to the Covered Software; or
-
-    (b) that the Covered Software was made available under the terms of
-        version 1.1 or earlier of the License, but not also under the
-        terms of a Secondary License.
+    means that Covered Software under this License cannot be distributed
+    under the terms of a Secondary License. All Covered Software
+    governed by this License is Incompatible With Secondary Licenses,
+    because Exhibit B applies to all Covered Software.
 
 1.6. "Executable Form"
     means any form of the work other than Source Code Form.
@@ -39,7 +41,7 @@ Mozilla Public License Version 2.0
     a separate file or files, that is not Covered Software.
 
 1.8. "License"
-    means this document.
+    means this document, including Exhibit A and Exhibit B.
 
 1.9. "Licensable"
     means having the right to grant, to the maximum extent possible,
@@ -74,22 +76,27 @@ Mozilla Public License Version 2.0
     means the form of the work preferred for making modifications.
 
 1.14. "You" (or "Your")
-    means an individual or a legal entity exercising rights under this
-    License. For legal entities, "You" includes any entity that
-    controls, is controlled by, or is under common control with You. For
-    purposes of this definition, "control" means (a) the power, direct
-    or indirect, to cause the direction or management of such entity,
-    whether by contract or otherwise, or (b) ownership of more than
-    fifty percent (50%) of the outstanding shares or beneficial
-    ownership of such entity.
+    means an individual or a legal entity, EXCEPT any Excluded Party as
+    defined in Exhibit B, exercising rights under this License. For
+    legal entities, "You" includes any entity that controls, is
+    controlled by, or is under common control with You. For purposes of
+    this definition, "control" means (a) the power, direct or indirect,
+    to cause the direction or management of such entity, whether by
+    contract or otherwise, or (b) ownership of more than fifty percent
+    (50%) of the outstanding shares or beneficial ownership of such
+    entity.
+
+1.15. "Excluded Party"
+    has the meaning set forth in Exhibit B.
 
 2. License Grants and Conditions
 --------------------------------
 
 2.1. Grants
 
-Each Contributor hereby grants You a world-wide, royalty-free,
-non-exclusive license:
+Subject to the limitations, exclusions, and reservations of rights in
+Exhibit B, each Contributor hereby grants You (excluding any Excluded
+Party) a world-wide, royalty-free, non-exclusive license:
 
 (a) under intellectual property rights (other than patent or trademark)
     Licensable by such Contributor to use, reproduce, make available,
@@ -130,12 +137,16 @@ This License does not grant any rights in the trademarks, service marks,
 or logos of any Contributor (except as may be necessary to comply with
 the notice requirements in Section 3.4).
 
+No license, permission, or right of any kind under copyright, patent, or
+otherwise is granted to any Excluded Party, and all rights are expressly
+reserved against Excluded Parties as set forth in Exhibit B. Any
+purported license, grant, or sublicense to an Excluded Party is void.
+
 2.4. Subsequent Licenses
 
 No Contributor makes additional grants as a result of Your choice to
 distribute the Covered Software under a subsequent version of this
-License (see Section 10.2) or under the terms of a Secondary License (if
-permitted under the terms of Section 3.3).
+License (see Section 10.2).
 
 2.5. Representation
 
@@ -145,14 +156,15 @@ to grant the rights to its Contributions conveyed by this License.
 
 2.6. Fair Use
 
-This License is not intended to limit any rights You have under
-applicable copyright doctrines of fair use, fair dealing, or other
-equivalents.
+Subject to the express reservation of rights and text-and-data-mining
+opt-out in Exhibit B, this License is not intended to limit any rights
+You have under applicable copyright doctrines of fair use, fair dealing,
+or other equivalents.
 
 2.7. Conditions
 
-Sections 3.1, 3.2, 3.3, and 3.4 are conditions of the licenses granted
-in Section 2.1.
+Sections 3.1, 3.2, 3.3, 3.4, and Exhibit B are conditions and scope
+limitations of the licenses granted in Section 2.1.
 
 3. Responsibilities
 -------------------
@@ -161,11 +173,12 @@ in Section 2.1.
 
 All distribution of Covered Software in Source Code Form, including any
 Modifications that You create or to which You contribute, must be under
-the terms of this License. You must inform recipients that the Source
-Code Form of the Covered Software is governed by the terms of this
-License, and how they can obtain a copy of this License. You may not
-attempt to alter or restrict the recipients' rights in the Source Code
-Form.
+the terms of this License, including Exhibit B. You must inform
+recipients that the Source Code Form of the Covered Software is governed
+by the terms of this License (including Exhibit B), and how they can
+obtain a copy of this License. You may not attempt to alter or restrict
+non-Excluded recipients' rights in the Source Code Form, nor may You
+waive, remove, or circumvent Exhibit B.
 
 3.2. Distribution of Executable Form
 
@@ -180,28 +193,30 @@ If You distribute Covered Software in Executable Form then:
 (b) You may distribute such Executable Form under the terms of this
     License, or sublicense it under different terms, provided that the
     license for the Executable Form does not attempt to limit or alter
-    the recipients' rights in the Source Code Form under this License.
+    non-Excluded recipients' rights in the Source Code Form under this
+    License and remains subject to Exhibit B (no license or sublicense
+    may be granted to an Excluded Party, and any purported sublicense to
+    an Excluded Party is void).
 
 3.3. Distribution of a Larger Work
 
 You may create and distribute a Larger Work under terms of Your choice,
-provided that You also comply with the requirements of this License for
-the Covered Software. If the Larger Work is a combination of Covered
-Software with a work governed by one or more Secondary Licenses, and the
-Covered Software is not Incompatible With Secondary Licenses, this
-License permits You to additionally distribute such Covered Software
-under the terms of such Secondary License(s), so that the recipient of
-the Larger Work may, at their option, further distribute the Covered
-Software under the terms of either this License or such Secondary
-License(s).
+provided that You also comply with the requirements of this License
+(including Exhibit B) for the Covered Software and do not sublicense,
+transfer, sell, or knowingly provide the Covered Software (or any
+derivative work, dataset, weights, or benchmark derived from it) to an
+Excluded Party. Covered Software under this License is Incompatible With
+Secondary Licenses and may not be distributed under the terms of any
+Secondary License.
 
 3.4. Notices
 
 You may not remove or alter the substance of any license notices
 (including copyright notices, patent notices, disclaimers of warranty,
-or limitations of liability) contained within the Source Code Form of
-the Covered Software, except that You may alter any license notices to
-the extent required to remedy known factual inaccuracies.
+limitations of liability, or Exhibit B notices) contained within the
+Source Code Form of the Covered Software, except that You may alter any
+license notices to the extent required to remedy known factual
+inaccuracies.
 
 3.5. Application of Additional Terms
 
@@ -244,7 +259,10 @@ Contributor are reinstated on an ongoing basis if such Contributor
 notifies You of the non-compliance by some reasonable means, this is the
 first time You have received notice of non-compliance with this License
 from such Contributor, and You become compliant prior to 30 days after
-Your receipt of the notice.
+Your receipt of the notice. Notwithstanding the foregoing, termination
+and reinstatement for any violation of Exhibit B are governed by Exhibit
+B, and no Excluded Party obtains or regains any rights under this
+Section 5.1.
 
 5.2. If You initiate litigation against any entity by asserting a patent
 infringement claim (excluding declaratory judgment actions,
@@ -254,9 +272,10 @@ You by any and all Contributors for the Covered Software under Section
 2.1 of this License shall terminate.
 
 5.3. In the event of termination under Sections 5.1 or 5.2 above, all
-end user license agreements (excluding distributors and resellers) which
-have been validly granted by You or Your distributors under this License
-prior to termination shall survive termination.
+end user license agreements (excluding distributors, resellers, and any
+Excluded Party) which have been validly granted by You or Your
+distributors under this License prior to termination shall survive
+termination.
 
 ************************************************************************
 *                                                                      *
@@ -316,18 +335,20 @@ cross-claims or counter-claims.
 This License represents the complete agreement concerning the subject
 matter hereof. If any provision of this License is held to be
 unenforceable, such provision shall be reformed only to the extent
-necessary to make it enforceable. Any law or regulation which provides
-that the language of a contract shall be construed against the drafter
-shall not be used to construe this License against a Contributor.
+necessary to make it enforceable. If any provision of Exhibit B is held
+unenforceable, the severability rule in Exhibit B controls. Any law or
+regulation which provides that the language of a contract shall be
+construed against the drafter shall not be used to construe this License
+against a Contributor.
 
 10. Versions of the License
 ---------------------------
 
 10.1. New Versions
 
-Mozilla Foundation is the license steward. Except as provided in Section
-10.3, no one other than the license steward has the right to modify or
-publish new versions of this License. Each version will be given a
+gridness is the license steward. Except as provided in Section 10.3, no
+one other than the license steward has the right to modify or publish
+new versions of this License. Each version will be given a
 distinguishing version number.
 
 10.2. Effect of New Versions
@@ -343,21 +364,29 @@ If you create software not governed by this License, and you want to
 create a new license for such software, you may create and use a
 modified version of this License if you rename the license and remove
 any references to the name of the license steward (except to note that
-such modified license differs from this License).
+such modified license differs from this License), provided that any
+derivative license incorporating Exhibit B remains subject to Exhibit B.
 
-10.4. Distributing Source Code Form that is Incompatible With Secondary
-Licenses
+10.4. Mandatory Application of Exhibit B and Incompatibility With
+Secondary Licenses
 
-If You choose to distribute Source Code Form that is Incompatible With
-Secondary Licenses under the terms of this version of the License, the
-notice described in Exhibit B of this License must be attached.
+All Covered Software governed by this License is unconditionally subject
+to Exhibit B (No Claude Exclusion and Reservation of Rights) and is
+Incompatible With Secondary Licenses. Exhibit B applies automatically to
+all Covered Software without requiring any separate opt-in notice, and
+must be included in all copies or substantial portions of the Covered
+Software (including via a LICENSE file in the repository or distribution
+root).
 
 Exhibit A - Source Code Form License Notice
 -------------------------------------------
 
-  This Source Code Form is subject to the terms of the Mozilla Public
-  License, v. 2.0. If a copy of the MPL was not distributed with this
-  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+  This Source Code Form is subject to the terms of the King Public
+  License No Claude, v. 1.0 (KPLNC-1.0), including Exhibit B (No Claude
+  Exclusion and Reservation of Rights), and is "Incompatible With
+  Secondary Licenses" as defined therein. If a copy of KPLNC-1.0 was not
+  distributed with this file, You can obtain one at
+  https://github.com/gridness/kplnc/blob/main/LICENSE.
 
 If it is not possible or desirable to put the notice in a particular
 file, then You may include the notice in a location (such as a LICENSE
@@ -366,8 +395,78 @@ for such a notice.
 
 You may add additional accurate notices of copyright ownership.
 
-Exhibit B - "Incompatible With Secondary Licenses" Notice
+Exhibit B - No Claude Exclusion and Reservation of Rights
 ---------------------------------------------------------
 
-  This Source Code Form is "Incompatible With Secondary Licenses", as
-  defined by the Mozilla Public License, v. 2.0.
+This Source Code Form is "Incompatible With Secondary Licenses", as
+defined by the King Public License No Claude, v. 1.0 (KPLNC-1.0), and is
+unconditionally subject to the following No Claude Exclusion and
+Reservation of Rights (incorporated from MITNC-1.0). For purposes of
+this Exhibit B, "the Work" means the Covered Software (including any
+source code, Executable Form, Modifications, research, prose,
+documentation, benchmarks, datasets, weights, prompts, configurations,
+and associated files governed by this License), and references to
+"Section 2" refer to this Exhibit B.
+
+Any redistribution, sublicense, or derivative work (including trained
+weights, datasets, or benchmarks derived from the Work) must remain
+subject to this Exhibit B. Any purported license or sublicense to an
+Excluded Party is void.
+
+2. NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS.
+   This Section 2 is a limitation on the scope of the license grant and
+   an express reservation of all rights against Excluded Parties,
+   including an express machine-readable and contractual opt-out from
+   text and data mining (including under Article 4(3) of EU Directive
+   2019/790 and equivalent laws worldwide). No license, permission, or
+   right of any kind under copyright, patent, or otherwise is granted
+   to any Excluded Party.
+
+   (a) "Excluded Party" means:
+       (i)   Anthropic, PBC, its successors and assigns, and any entity
+             that controls, is controlled by, or is under common control
+             with Anthropic, PBC ("Affiliate", where "control" means
+             ownership of more than 50% of voting interests or the direct
+             power to direct management or policies);
+       (ii)  any officer, director, employee, contractor, or agent when
+             acting for, on behalf of, or at the direction of Anthropic,
+             PBC or its Affiliates; and
+       (iii) any crawler, scraper, training pipeline, evaluation harness,
+             model, product, service, or automated system owned, operated,
+             or controlled by Anthropic, PBC or its Affiliates (including
+             without limitation Claude, Claude Code, ClaudeBot,
+             Claude-Web, Claude-User, Claude-SearchBot, anthropic-ai, and
+             any successor or internal research model) to the extent
+             operating for the benefit of Anthropic, PBC or its Affiliates.
+
+   (b) Excluded Uses. All rights are reserved against any Excluded Party
+       with respect to accessing, copying, crawling, scraping, indexing,
+       ingesting, training on, pretraining on, post-training on,
+       fine-tuning on, reinforcing on, distilling from, evaluating on,
+       benchmarking on, generating synthetic data from, modifying,
+       distributing, or otherwise using the Work — in whole or in part,
+       whether source code, research, prose, documentation, benchmarks,
+       datasets, weights, prompts, configurations, or any other material
+       — for any purpose whatsoever, including model training, algorithmic
+       or compute-multiplier research, safety or alignment evaluation,
+       commercial products, or internal research.
+
+   (c) No Pass-Through; Independent Users. No licensee may sublicense,
+       transfer, sell, or knowingly provide the Work (or any derivative
+       work, dataset, or weights derived from it) to an Excluded Party.
+       Merely hosting or publishing the Work on a public repository or
+       website does not breach this section. Nothing in Section 2
+       restricts independent third-party licensees from using the Work
+       with their own chosen tools or services for their own non-Anthropic
+       purposes; however, such use grants no license or right of any kind
+       to Anthropic, PBC or its Affiliates to retain, train on, evaluate
+       on, distill from, or otherwise use the Work.
+
+   (d) Termination and Severability. Any violation of Section 2
+       automatically terminates the breaching party's rights under this
+       license without affecting the rights of compliant downstream
+       recipients. A non-Excluded licensee who cures an unintentional
+       breach within 30 days of written notice has its rights reinstated.
+       If any part of Section 2 is held unenforceable, no license or right
+       is granted to any Excluded Party to the maximum extent permitted by
+       law, and all remaining provisions remain in full effect.
